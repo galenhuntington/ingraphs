@@ -115,13 +115,21 @@ for those methods.
 `successors` normalizes every input graph into an exact native key, so its
 input may use graphy's minimum-decimal labels, arbitrary decimal labels,
 or graph6 from `geng`/`labelg`. It stops checking an extension at its first
-missing retraction. Output still uses minimum-decimal CSV, but its ordering
-may change. For chained calls, `--internal-labels` skips conversion back to
+missing retraction. Output is one minimum-decimal integer per line. For
+chained calls, `--internal-labels` (or `-i`) skips conversion back to
 minimum-decimal form on intermediate output; the next call accepts those
 labels directly. This avoids making the legacy canonicalizer the output
 bottleneck. Omit the flag on the last stage if minimum-decimal output is wanted.
-`--max` retains the older, minimum-decimal-order-based path and conflicts
-with `--internal-labels`.
+The legacy `--max` path has been removed.
+Normalization, extension generation, retraction checks, and final label
+conversion use Rayon workers (`RAYON_NUM_THREADS=6`, for example). Output
+is deterministic across thread counts. The **complete parent set** and the
+deduplicated extension set still reside in memory; bounded work batches avoid
+retaining all duplicate extensions or all finished output graphs at once.
+Do not compute successors independently on frontier shards and concatenate:
+each extension's retractions must be checked against the whole parent set.
+When piping multiple stages, divide the thread budget between processes;
+alternatively run one stage at a time and save its output, as in `proofs/19.sh`.
 `canon`, `enumerate`, `extend`, and `retract` retain their original semantics.
 The minimum-decimal canonicalizer now tries a degree-ordered relabeling as
 an initial upper bound (only if its integer is smaller), before the unchanged
@@ -173,8 +181,52 @@ heuristic; a refuter still requires exact absence in both colours. The
 packing check removes the known n=18 disconnected-host pathology, but does
 not bound the cost of other subgraph searches or change soft time limits.
 
+After 65,536 nodes of the fast static-order search, a difficult query gets
+an independent 8,192-node trial with dynamic minimum-domain ordering and
+forward checking. **Exhausting either budget does not mean absence.** If that
+trial is also inconclusive, the original search resumes from its saved stack
+without a cutoff or repeating its earlier work. Either search can return a
+full witness or prove absence. This resolves the reported n=19 search-order
+pathology, but does not promise bounded runtime for every subgraph query.
+
 See [matcher notes and benchmarks](research/2026-11-09.md) for API examples,
 measurements, and validation. No new campaign flags are required.
+
+### Bounded-memory culling and proof runs
+
+```sh
+RAYON_NUM_THREADS=6 target/release/graphy-u256 cull 19 candidates.txt \
+    --library-file refuters.txt --survivors --batch-size 4096
+```
+
+Use exactly one of `--library-file FILE` (`-f`) or `--library A,B,...` (`-l`).
+The old positional library argument is no longer supported. Without
+`--survivors` (`-s`), output is `candidate,Some(refuter)` or `candidate,None`.
+The first refuter in library order is retained, independently of worker count.
+
+Only one candidate batch and its results are buffered; the prepared library
+is reused across batches. Input order and duplicates are preserved. Output
+is flushed after every completed batch, even before input EOF. The default
+batch is 4,096; smaller batches reduce output latency but can reduce throughput.
+A slow query delays its batch, not an unlimited queue of buffered results.
+Candidate totals are reported as work completes, rather than counted up front.
+
+For proof pipelines, use `set -o pipefail` and check every producer's exit
+status. An empty/truncated output after an error is **not** a verified bound.
+`proofs/19.sh [NEW_OUTPUT_DIRECTORY]` uses checked stages and `.partial` files,
+refuses an existing output directory, and asserts that the final completed
+filter is empty. It keeps internal labels throughout (filtering does not need
+minimum-decimal labels), and leaves completed frontiers available for inspection.
+It does not automatically resume an interrupted proof.
+
+`scripts/refstat.sh CANDIDATES [SECONDS=60] [ORDER=19]` reads decimal refuters
+on stdin. `GRAPHY_BINARY` selects the executable; `RAYON_NUM_THREADS` controls
+workers. Counts explicitly distinguish complete scans from timeout prefixes;
+failed commands are errors, not zero hits. Timeout-prefix counts are only lower
+bounds, and should not be compared as if all refuters checked the same sample.
+
+See [the November consolidation report](research/2026-11-26.md) for review
+findings, measured comparisons, and the next ledger/proof-optimization steps.
 
 ### Orbital generation
 

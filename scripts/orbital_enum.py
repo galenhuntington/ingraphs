@@ -298,7 +298,8 @@ def check_candidates(args, ledger, temporary, children):
         host_path, candidate_path = Path(temporary)/"hosts.txt", Path(temporary)/"candidates.txt"
         host_path.write_text("".join(f"{row['bits']}\n" for row in rows))
         candidate_path.write_text("".join(f"{f}\n" for f in candidates))
-        output = children.run([args.binary, "cull", str(ledger.n), str(candidate_path), str(host_path)], args.jobs)
+        output = children.run([args.binary, "cull", str(ledger.n), str(candidate_path),
+                               "--library-file", str(host_path)], args.jobs)
         results = parse_cull(output, candidates, {int(row["bits"]) for row in rows})
         last = rows[-1]["id"]
         host_ids = {row["bits"]: row["id"] for row in rows}

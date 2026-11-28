@@ -110,7 +110,7 @@ def cross_refutations(binary, n, candidates, witnesses):
     with tempfile.TemporaryDirectory(prefix="graphy-repair-cull-") as directory:
         library = Path(directory) / "witnesses.txt"
         library.write_text("".join(f"{h}\n" for h in sorted(set(witnesses))))
-        result = subprocess.run([binary, "cull", str(n), "/dev/stdin", str(library)],
+        result = subprocess.run([binary, "cull", str(n), "/dev/stdin", "--library-file", str(library)],
                                 input="".join(f"{f}\n" for f in candidates), text=True,
                                 capture_output=True, check=True,
                                 env=os.environ | {"RAYON_NUM_THREADS": "1"})

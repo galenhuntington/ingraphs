@@ -11,6 +11,7 @@ pub mod successors;
 pub mod repair;
 pub mod orbital_enum;
 pub mod capabilities;
+pub mod batches;
 
 use base::{Graph,BitNum,Bits,MAX_SIZE};
 use std::collections::{BTreeMap,BTreeSet};
@@ -180,41 +181,39 @@ fn ingraph_check(sub: &Graph, list: impl Iterator<Item=Graph> + Send) -> Option<
 // Test each candidate ingraph against a shared library of counterexamples;
 // a library graph H refutes candidate G if G embeds in neither H nor its
 // complement.  Prints candidate,refuter (or None for survivors).
-// Multithreaded but otherwise often much slower than ingraph-seek, and doesn't stream.
-fn cull(size: usize, candidates: Vec<BitNum>, library: &[BitNum], survivors: bool) {
+// Only one bounded batch is retained. Parallel work preserves input order;
+// all output happens on the calling thread, with no per-row output mutex.
+fn cull(size: usize, candidates: impl Iterator<Item=BitNum>, library: &[BitNum],
+        survivors: bool, batch_size: usize) -> std::io::Result<()> {
     use rayon::prelude::*;
-    use std::sync::atomic::{AtomicU64,Ordering};
+    use std::io::Write;
     let library: Vec<PreparedColours> = library.iter()
         .map(|&h| PreparedColours::new(&Graph::from_bits(size, h))).collect();
-    let progress = AtomicU64::new(0);
-    let survived = AtomicU64::new(0);
-    let results = candidates.par_iter().map(|&g| {
-        let gr = Graph::from_bits(size, g);
-        let pattern = PreparedPattern::new(&gr);
-        let hit = library.iter()
-            .find(|h| !h.covers(&pattern))
-            .map(|h| h.graph().bits());
-        let d = progress.fetch_add(1, Ordering::Relaxed);
-        if hit.is_none() { survived.fetch_add(1, Ordering::Relaxed); }
-        if d % 1000 == 0 { eprint!(" Progress: {}k\r", d / 1000); }
-        (g, hit)
-    });
-    if survivors {
-        let results: Vec<_> = results
-            .filter(|(_, hit)| hit.is_none()).map(|(g, _)| g)
-            .collect(); // XXX size is known
-        for g in results {
-            println!("{}", g);
-        }
-    } else {
-        let results: Vec<_> = results.collect();
+    let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+    let (mut done, mut survived) = (0u64, 0u64);
+    for batch in batches::batches(candidates, batch_size) {
+        let results: Vec<_> = batch.into_par_iter().map(|g| {
+            let pattern = PreparedPattern::new(&Graph::from_bits(size, g));
+            let hit = library.iter().find(|h| !h.covers(&pattern))
+                .map(|h| h.graph().bits());
+            (g, hit)
+        }).collect();
+        done += results.len() as u64;
         for (g, hit) in results {
-            println!("{},{:?}", g, hit);
+            if hit.is_none() { survived += 1; }
+            if !survivors {
+                writeln!(out, "{},{:?}", g, hit)?;
+            } else if hit.is_none() {
+                writeln!(out, "{}", g)?;
+            }
         }
-    };
-
-    eprintln!("\nCandidates: {}, survivors: {}",
-        candidates.len(), survived.load(Ordering::Relaxed));
+        // Make every completed batch available even while the input pipe is
+        // still open, or a later candidate takes a long time to check.
+        out.flush()?;
+        eprint!("Candidates: {}, survivors: {}\r", done, survived);
+    }
+    eprintln!("Candidates: {}, survivors: {}", done, survived);
+    Ok(())
 }
 
 fn free_scan(sub: &Graph, list: impl Iterator<Item=Graph>) {
@@ -295,10 +294,16 @@ fn miss_counts(gr: &Graph) -> (usize, usize, u128) {
 }
 
 fn successors(size: usize, pool: impl Iterator<Item=BitNum>, internal_labels: bool) {
-    for g in successors::generate(size, pool) {
+    use rayon::prelude::*;
+    use std::io::Write;
+    let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+    for batch in batches::batches(successors::generate(size, pool), 1024) {
         // Internal keys are deliberately NOT the public decimal convention.
-        let g = if internal_labels { g } else { enumerate::to_best(&g) };
-        println!("{}", g.bits());
+        let result: Vec<_> = batch.into_par_iter().map(|g|
+            if internal_labels { g.bits() } else { enumerate::to_best(&g).bits() }
+        ).collect();
+        for bits in result { writeln!(out, "{}", bits).unwrap(); }
+        out.flush().unwrap();
     }
 }
 
@@ -480,6 +485,9 @@ enum C {
         /// List only survivors
         #[arg(short, long)]
         survivors: bool,
+        /// Maximum candidates buffered at once; output is flushed after each batch
+        #[arg(long, default_value = "4096")]
+        batch_size: std::num::NonZeroUsize,
     },
     /// Grow subgraph-free seed graphs upward, reporting complement coverage
     FreeClose {
@@ -675,6 +683,7 @@ pub fn main() {
                 tools::build_sorted_row(&gr));
         }
         C::Successors { size, path, internal_labels } => {
+            note_threads();
             let pool = tools::read_graphs(size, &path);
             successors(size, pool, internal_labels);
         }
@@ -718,14 +727,17 @@ pub fn main() {
             let gr = Graph::from_bits(size, bits);
             free_scan(&gr, tools::read_graphs(size, &path));
         }
-        C::Cull { size, path, lib, survivors } => {
+        C::Cull { size, path, lib, survivors, batch_size } => {
             note_threads();
-            let cands: Vec<BitNum> = tools::read_graphs(size, &path).collect();
             let lib: Vec<BitNum> = lib.library_file
                 .map_or_else(|| lib.library.unwrap(), |l| tools::read_graphs(size, &l)
                 .collect());
-            eprintln!("Candidates: {}, library: {}", cands.len(), lib.len());
-            cull(size, cands, &lib, survivors);
+            eprintln!("Library: {}, batch size: {}", lib.len(), batch_size);
+            let candidates = tools::read_graphs(size, &path);
+            if let Err(error) = cull(size, candidates, &lib, survivors, batch_size.get()) {
+                eprintln!("cull output: {}", error);
+                std::process::exit(1);
+            }
         }
         C::FreeClose { size, bits, path } => {
             let gr = Graph::from_bits(size, bits);

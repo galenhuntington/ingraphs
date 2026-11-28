@@ -1,34 +1,64 @@
 //! One-edge extensions all of whose one-edge retractions are in the pool.
 use crate::{
     base::{BitNum, Bits, Graph, MAX_SIZE, bit},
+    batches::batches,
     canon,
 };
+use rayon::prelude::*;
 use std::collections::BTreeSet;
+
+const BATCH_SIZE: usize = 1024;
 
 pub fn generate(size: usize, pool: impl Iterator<Item = BitNum>) -> impl Iterator<Item = Graph> {
     assert!(size <= MAX_SIZE, "unsupported graph order");
     // Normalize even if input is from geng, labelg, or a different nauty version.
-    let pool: BTreeSet<_> = pool
-        .map(|bits| canon::key(&Graph::from_bits(size, bits)))
-        .collect();
-    let extensions: BTreeSet<_> = pool
-        .iter()
-        .flat_map(|key| canon::bump(&key.graph(size), true))
-        .collect();
-    extensions.into_iter().filter_map(move |key| {
-        let gr = key.graph(size);
-        // Stop at the first missing retraction. Repeated isomorphic retractions
-        // are harmless; avoid allocating a set for each candidate extension.
-        let mut remaining = gr.bits();
-        while remaining != 0 {
-            let b = remaining.trailing_zeros();
-            remaining &= remaining - 1;
-            let retraction = Graph::from_bits(size, gr.bits() ^ bit(b as usize));
-            if !pool.contains(&canon::key(&retraction)) {
-                return None;
-            }
-        }
-        Some(gr)
+    let mut normalized = BTreeSet::new();
+    for batch in batches(pool, BATCH_SIZE) {
+        let keys: Vec<_> = batch
+            .into_par_iter()
+            .map(|bits| canon::key(&Graph::from_bits(size, bits)))
+            .collect();
+        normalized.extend(keys);
+    }
+    let pool = normalized;
+    let mut extensions = BTreeSet::new();
+    for batch in batches(pool.iter().copied(), BATCH_SIZE) {
+        // Deduplicate in thread-local sets, then merge a bounded batch into
+        // the global set. Collecting a flat parallel iterator here would
+        // temporarily retain EVERY raw extension, including duplicates.
+        let partial = batch
+            .into_par_iter()
+            .fold(BTreeSet::new, |mut set, key| {
+                set.extend(canon::bump(&key.graph(size), true));
+                set
+            })
+            .reduce(BTreeSet::new, |mut a, mut b| {
+                a.append(&mut b);
+                a
+            });
+        extensions.extend(partial);
+    }
+    // Every worker consults the SAME complete pool. Batching the work does
+    // not partition the mathematical frontier. Collect preserves key order.
+    batches(extensions.into_iter(), BATCH_SIZE).flat_map(move |batch| {
+        batch
+            .into_par_iter()
+            .filter_map(|key| {
+                let gr = key.graph(size);
+                // Stop at the first missing retraction. Repeated isomorphic retractions
+                // are harmless; avoid allocating a set for each candidate extension.
+                let mut remaining = gr.bits();
+                while remaining != 0 {
+                    let b = remaining.trailing_zeros();
+                    remaining &= remaining - 1;
+                    let retraction = Graph::from_bits(size, gr.bits() ^ bit(b as usize));
+                    if !pool.contains(&canon::key(&retraction)) {
+                        return None;
+                    }
+                }
+                Some(gr)
+            })
+            .collect::<Vec<_>>()
     })
 }
 
@@ -88,6 +118,45 @@ mod tests {
         assert_eq!(generate(0, std::iter::empty()).count(), 0);
         assert_eq!(generate(1, [0, 0].map(f).into_iter()).count(), 0);
         assert_eq!(generate(3, [1, 1, 2, 4].map(f).into_iter()).count(), 1);
+    }
+
+    #[test]
+    fn parallel_output_is_identical_and_input_order_independent() {
+        let mut pool = Vec::new();
+        enumerate::enumerate_graphs(6, None, |bits| {
+            if bits.count_ones() == 7 {
+                pool.push(bits);
+            }
+        });
+        let expected = legacy(6, &pool);
+        // Duplicates span multiple normalization batches.
+        let duplicated: Vec<_> = pool
+            .iter()
+            .copied()
+            .cycle()
+            .take(3 * BATCH_SIZE + 7)
+            .collect();
+        let run = |threads, values: Vec<_>| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| {
+                    generate(6, values.into_iter())
+                        .map(|g| g.bits())
+                        .collect::<Vec<_>>()
+                })
+        };
+        let serial = run(1, duplicated.clone());
+        let parallel = run(4, duplicated.into_iter().rev().collect());
+        assert_eq!(serial, parallel);
+        assert_eq!(
+            serial
+                .iter()
+                .map(|&b| enumerate::to_best(&Graph::from_bits(6, b)).bits())
+                .collect::<BTreeSet<_>>(),
+            expected
+        );
     }
 
     #[test]

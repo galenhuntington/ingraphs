@@ -10,6 +10,10 @@ use std::cmp::Reverse;
 
 const ABSENT: u8 = u8::MAX;
 const UNFILLED: usize = usize::MAX;
+// Preserve the cheap, symmetry-aware static order for ordinary queries. A
+// pathological traversal switches to a DIFFERENT exact search, not failure.
+const STATIC_SEARCH_NODES: usize = 65_536;
+const DYNAMIC_SEARCH_NODES: usize = 8_192;
 
 pub trait IIResult: Sized {
     fn from_perm(perm: Perm) -> Self;
@@ -328,6 +332,15 @@ impl PreparedPattern {
     }
 
     fn search_feasible<T: IIResult>(&self, host: &PreparedHost) -> T {
+        self.search_with_budgets(host, STATIC_SEARCH_NODES, DYNAMIC_SEARCH_NODES)
+    }
+
+    fn search_with_budgets<T: IIResult>(
+        &self,
+        host: &PreparedHost,
+        budget: usize,
+        dynamic_budget: usize,
+    ) -> T {
         let mut state = Search {
             row: &self.row,
             sub_adj: self.data.adj,
@@ -353,11 +366,22 @@ impl PreparedPattern {
             vec: [UNFILLED; MAX_SIZE],
             img: [UNFILLED; MAX_SIZE],
             used: 0,
+            remaining: budget,
+            fallback: Some(SearchFallback {
+                pattern: &self.data,
+                host,
+                budget: dynamic_budget,
+            }),
         };
-        if self.graph().size == 0 || state.go(0) {
-            T::from_mapping(&state.vec[..self.graph().size])
+        match if self.graph().size == 0 {
+            Some(true)
         } else {
-            T::failure()
+            state.go::<true>(0)
+        } {
+            Some(true) => T::from_mapping(&state.vec[..self.graph().size]),
+            // None is the fallback's GLOBAL negative result propagated out
+            // of the static recursion, not exhaustion of either node budget.
+            Some(false) | None => T::failure(),
         }
     }
 }
@@ -464,10 +488,34 @@ struct Search<'a> {
     vec: [usize; MAX_SIZE], // host slot -> pattern vertex
     img: [usize; MAX_SIZE], // pattern vertex -> host slot, valid once placed
     used: u32,
+    remaining: usize,
+    fallback: Option<SearchFallback<'a>>,
 }
 
 impl Search<'_> {
-    fn go(&mut self, i: usize) -> bool {
+    // Some(false) exhausts this subtree; None aborts the WHOLE search because
+    // the independent fallback proved global absence. A budget expiry alone
+    // never returns either negative result.
+    fn go<const BOUNDED: bool>(&mut self, i: usize) -> Option<bool> {
+        if BOUNDED {
+            if self.remaining == 0 {
+                if let Some(fallback) = self.fallback.take() {
+                    let (answer, mapping) = fallback.run();
+                    match answer {
+                        Some(true) => {
+                            self.vec = mapping;
+                            return Some(true);
+                        }
+                        Some(false) => return None,
+                        None => {} // Undecided: resume this exact static state.
+                    }
+                }
+                // Keep the original stack/mapping: no repeated static work.
+                // Remaining siblings also enter the unbounded specialization.
+                return self.go::<false>(i);
+            }
+            self.remaining -= 1;
+        }
         let size = self.size;
         let (degree, v) = self.row[i];
         if degree == 0 {
@@ -479,7 +527,7 @@ impl Search<'_> {
                 self.vec[j] = self.row[k].1;
                 self.used |= 1 << j;
             }
-            return true;
+            return Some(true);
         }
         let required = self.req[v];
         let above = match self.twin_pred[v] {
@@ -518,8 +566,8 @@ impl Search<'_> {
                 neighbours &= neighbours - 1;
                 self.req[u] |= jb;
             }
-            if i == size - 1 || self.go(i + 1) {
-                return true;
+            if i == size - 1 || self.go::<BOUNDED>(i + 1)? {
+                return Some(true);
             }
             let mut neighbours = self.sub_adj[v];
             while neighbours != 0 {
@@ -530,7 +578,125 @@ impl Search<'_> {
             self.used &= !jb;
             self.vec[j] = UNFILLED;
         }
-        false
+        Some(false)
+    }
+}
+
+struct SearchFallback<'a> {
+    pattern: &'a GraphData,
+    host: &'a PreparedHost,
+    budget: usize,
+}
+
+impl SearchFallback<'_> {
+    fn run(self) -> (Option<bool>, [usize; MAX_SIZE]) {
+        // This search is over the WHOLE instance, not the current static
+        // subtree. A conclusive answer can therefore terminate all branches.
+        let mut dynamic = DomainSearch {
+            pattern: self.pattern,
+            host: self.host,
+            vec: [UNFILLED; MAX_SIZE],
+            remaining: self.budget,
+        };
+        let mut domains = [0u32; MAX_SIZE];
+        let mut active = 0u32;
+        for (v, domain) in domains[..self.pattern.graph.size].iter_mut().enumerate() {
+            if self.pattern.degree[v] == 0 {
+                continue;
+            }
+            active |= 1 << v;
+            for w in 0..self.host.graph().size {
+                if self.host.data.degree[w] >= self.pattern.degree[v] {
+                    *domain |= 1 << w;
+                }
+            }
+        }
+        (dynamic.go(active, 0, domains), dynamic.vec)
+    }
+}
+
+// Exact injective, NON-induced matching with dynamic minimum-domain ordering
+// and forward checking. Only edges constrain adjacency; nonedges do not.
+// Pattern isolates can be assigned arbitrarily at the end. Unlike the static
+// order, this reacts immediately when a remaining vertex becomes constrained.
+struct DomainSearch<'a> {
+    pattern: &'a GraphData,
+    host: &'a PreparedHost,
+    vec: [usize; MAX_SIZE], // host slot -> pattern vertex
+    remaining: usize,
+}
+
+impl DomainSearch<'_> {
+    fn go(&mut self, active: u32, mut used: u32, domains: [u32; MAX_SIZE]) -> Option<bool> {
+        if self.remaining == 0 {
+            return None;
+        }
+        self.remaining -= 1;
+        if active == 0 {
+            let mut j = 0;
+            for v in 0..self.pattern.graph.size {
+                if self.pattern.degree[v] != 0 {
+                    continue;
+                }
+                while used & (1 << j) != 0 {
+                    j += 1;
+                }
+                self.vec[j] = v;
+                used |= 1 << j;
+            }
+            return Some(true);
+        }
+        let mut remaining = active;
+        let mut best = (u32::MAX, Reverse(0u8), 0usize);
+        while remaining != 0 {
+            let v = remaining.trailing_zeros() as usize;
+            remaining &= remaining - 1;
+            best = best.min((domains[v].count_ones(), Reverse(self.pattern.degree[v]), v));
+        }
+        if best.0 == 0 {
+            return Some(false);
+        }
+        let v = best.2;
+        let rest = active & !(1 << v);
+        let mut choices = domains[v];
+        while choices != 0 {
+            let j = choices.trailing_zeros() as usize;
+            let jb = 1 << j;
+            choices &= choices - 1;
+            // Unused host twins are interchangeable even with a dynamic
+            // pattern order. Do not apply the static PATTERN twin-chain rule.
+            let pred = self.host.twin_pred[j];
+            if pred != ABSENT && used & (1 << pred) == 0 {
+                continue;
+            }
+            let mut next = domains;
+            let mut remaining = rest;
+            let mut union = 0u32;
+            let mut viable = true;
+            while remaining != 0 {
+                let u = remaining.trailing_zeros() as usize;
+                remaining &= remaining - 1;
+                next[u] &= !jb;
+                if self.pattern.adj[v] & (1 << u) != 0 {
+                    next[u] &= self.host.data.adj[j];
+                }
+                if next[u] == 0 {
+                    viable = false;
+                    break;
+                }
+                union |= next[u];
+            }
+            // A weak Hall check: all remaining vertices together need at
+            // least as many available slots. This is only a necessary check.
+            if viable && union.count_ones() >= rest.count_ones() {
+                self.vec[j] = v;
+                if self.go(rest, used | jb, next)? {
+                    return Some(true);
+                }
+                self.vec[j] = UNFILLED;
+            }
+        }
+        Some(false)
     }
 }
 
@@ -674,6 +840,28 @@ mod tests {
         let colours = PreparedColours::new(&sup);
         let expected = tools::naive_is_subgraph_of(&sub, &sup);
         let expected_complement = tools::naive_is_subgraph_of(&sub, &sup.complement());
+        // Force the fallback even on easy pairs. Check both success/failure
+        // and full witness permutations, independently of static-search tests.
+        for (budget, dynamic_budget) in [
+            (0, DYNAMIC_SEARCH_NODES),
+            (2, DYNAMIC_SEARCH_NODES),
+            (0, 0),
+            (2, 0),
+            (2, 2),
+        ] {
+            assert_eq!(
+                pattern.search_with_budgets::<bool>(&colours.host, budget, dynamic_budget),
+                expected
+            );
+            let permutation =
+                pattern.search_with_budgets::<Option<Perm>>(&colours.host, budget, dynamic_budget);
+            assert_eq!(permutation.is_some(), expected);
+            if let Some(permutation) = permutation {
+                let copy = sub.unrenumber(&permutation);
+                assert_eq!(copy.bits() & !sup.bits(), 0);
+                assert_eq!(copy.edge_count(), sub.edge_count());
+            }
+        }
         assert_eq!(
             pattern.is_subgraph_of(&colours.host),
             expected,
@@ -824,6 +1012,34 @@ mod tests {
     #[should_panic(expected = "stale matching order")]
     fn stale_legacy_rows_are_rejected() {
         PreparedPattern::with_row(&Graph::from_u64(3, 1), &[(0, 0), (0, 1), (0, 2)]);
+    }
+
+    #[cfg(feature = "u256")]
+    #[test]
+    fn nineteen_vertex_static_order_pathology_uses_exact_fallback() {
+        let sub = Graph::from_bits(
+            19,
+            "87113615200323327254489270912151144955906".parse().unwrap(),
+        );
+        let sup = Graph::from_bits(
+            19,
+            "2911663259890836932966738945065789369707449548800"
+                .parse()
+                .unwrap(),
+        );
+        let mut rng = StdRng::seed_from_u64(1919);
+        for _ in 0..4 {
+            let sub = sub.renumber(&Perm::random(&mut rng, 19));
+            let sup = sup.renumber(&Perm::random(&mut rng, 19));
+            let pattern = PreparedPattern::new(&sub);
+            for host in [sup, sup.complement()] {
+                let prepared = PreparedHost::new(&host);
+                assert!(pattern.is_subgraph_of(&prepared));
+                let copy = pattern.find_subgraph(&prepared).unwrap();
+                assert_eq!(copy.bits() & !host.bits(), 0);
+                assert_eq!(crate::canon::key(&copy), crate::canon::key(&sub));
+            }
+        }
     }
 
     #[cfg(feature = "u256")]
