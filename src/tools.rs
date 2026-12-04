@@ -65,10 +65,11 @@ pub fn parse_graph6(line: &str) -> BitNum {
 
 pub fn read_graphs<B: Bits>(sz: usize, path: &str) -> impl Iterator<Item=B> {
     use std::fs::File;
-    use std::io::{BufReader,BufRead};
-    let file = File::open(path)
-        .unwrap_or_else(|e| panic!("Error reading {}: {}", path, e));
-    let reader = BufReader::new(file);
+    use std::io::{BufReader,BufRead,stdin};
+    let reader: Box<dyn BufRead + Send> =
+        if path == "-" { Box::new(BufReader::new(stdin())) }
+        else { Box::new(BufReader::new(File::open(path)
+            .unwrap_or_else(|e| panic!("Error reading {}: {}", path, e)))) };
     reader.lines().map(move |line| {
         let line = line.unwrap();
         let line = line.split_once(',').map_or(line.as_str(), |x| x.0);

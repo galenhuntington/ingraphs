@@ -29,3 +29,6 @@ while read -r refuter || [[ -n "$refuter" ]]; do
         exit 1
     fi
 done
+
+date -uIns
+

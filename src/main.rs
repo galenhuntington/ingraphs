@@ -486,7 +486,7 @@ enum C {
         #[arg(short, long)]
         survivors: bool,
         /// Maximum candidates buffered at once; output is flushed after each batch
-        #[arg(long, default_value = "4096")]
+        #[arg(long, default_value = "32768")]
         batch_size: std::num::NonZeroUsize,
     },
     /// Grow subgraph-free seed graphs upward, reporting complement coverage
