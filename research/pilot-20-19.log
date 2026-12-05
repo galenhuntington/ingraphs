@@ -1,0 +1,100 @@
+# Gathered cyclic refuters.
+# refstat to find fast ones with good coverage
+# Only 4 got me down to a small %.
+
+# (left a core free in case I need it)
+# (also successors uses part of 1 for reading or something)
+# Note: This is just notation, I didn't actually export but set each run.
+$ export RAYON_NUM_THREADS=5
+
+# m means minute
+# for peak mem I watched htop so ~1.6G is from other processes
+
+$ time geng -q 20 19:19 | ./target/release/graphy-u256 cull --survivors -f output/refuters-20c.txt 20 /dev/stdin > output/g20a.txt
+# -> ~50m, 7093287 survivors
+# time dominated by geng
+
+$ ./target/release/graphy-u256 successors -i 20 output/cull-20-19.txt > output/cull-20-19-succ.txt
+# ~68m, 10764286 graphs; peak mem ~11.7G
+
+$ ./target/release/graphy-u256 successors -i 20 output/cull-20-19-succ.txt > output/cull-20-19-succ-succ.txt
+# ~102m, 15288087 graphs (neglected to measure mem)
+
+$ ./target/release/graphy-u256 successors -i 20 output/cull-20-19-succ-succ.txt > output/cull-20-19-succ-succ-succ.txt
+# ~143m, 20364365 graphs, peak mem ~25.3G
+
+$ ./target/release/graphy-u256 successors -i 20 output/cull-20-19-succ-succ-succ.txt > output/cull-20-19-succ-succ-succ-succ.txt
+# ~190m, 25444138 graphs, peak mem ~38G
+
+$ ./target/release/graphy-u256 successors -i 20 output/cull-20-19-succ-succ-succ-succ.txt > output/cull-20-19-succ-succ-succ-succ-succ.txt
+# ~235m, 29839170 graphs, peak mem ~49.5G
+# Maybe I could do one more, but memory is likely to burst.
+
+$ perl -nE 'print if rand()<0.01' < output/cull-20-19-succ-succ-succ-succ-succ.txt > output/sample-19-24a.txt
+# orbitals, refstat, found a good fast refuter
+
+$ ./target/release/graphy-u256 cull -l 6127362790005800429875943537632393455718630581746009087 --survivors 20 output/cull-20-19-succ-succ-succ-succ-succ.txt > output/cull-20-24a.txt
+# 1m40s, 20731018 graphs
+
+$ ./target/release/graphy-u256 successors -i 20 output/cull-20-24a.txt > output/cull-20-24-succ.txt
+# ~188m, 20810005 graphs, peak mem ~48.2G
+
+$ ./target/release/graphy-u256 successors -i 20 output/cull-20-24-succ.txt > output/cull-20-24-succ-succ.txt
+# ~192m, 19936761 graphs, peak mem ~51.8G
+
+$ ./target/release/graphy-u256 successors -i 20 output/cull-20-24-succ-succ.txt > output/cull-20-24-succ-succ-succ.txt
+# ~189m, 18361422 graphs, peak mem ~52.7G
+
+$ ./target/release/graphy-u256 successors -i 20 output/cull-20-24-succ-succ-succ.txt > output/cull-20-24-succ-succ-succ-succ.txt
+# ~178m, 16296611 graphs (no mem measure)
+
+$ ./target/release/graphy-u256 successors -i 20 output/cull-20-24-succ-succ-succ-succ.txt > output/cull-20-24-succ-succ-succ-succ-succ.txt
+# ~160m, 13883039 graphs, peak mem ~47.7G
+
+$ ./target/release/graphy-u256 successors -i 20 output/cull-20-24-succ-succ-succ-succ-succ.txt > output/cull-20-24-succ-succ-succ-succ-succ-succ.txt
+# ~135m, 11304298 graphs, peak mem ~42.0G
+
+$ ./target/release/graphy-u256 successors -i 20 output/cull-20-24-succ-succ-succ-succ-succ-succ.txt > output/cull-20-24-succ-succ-succ-succ-succ-succ-succ.txt
+# ~106m, 8743755 graphs, peak mem ~35.0G
+
+$ ./target/release/graphy-u256 successors -i 20 output/cull-20-24-succ-succ-succ-succ-succ-succ-succ.txt > output/cull-20-24-succ-succ-succ-succ-succ-succ-succ-succ.txt
+# ~79m, 6408862 graphs, peak mem ~27.7G
+
+$ ./target/release/graphy-u256 successors -i 20 output/cull-20-24-succ-succ-succ-succ-succ-succ-succ-succ.txt > output/cull-20-24-succ-succ-succ-succ-succ-succ-succ-succ-succ.txt
+# ~56m, 4434661 graphs, peak mem ~20.8G
+
+$ ./target/release/graphy-u256 successors -i 20 output/cull-20-24-succ-succ-succ-succ-succ-succ-succ-succ-succ.txt > output/cull-20-24-succ-succ-succ-succ-succ-succ-succ-succ-succ-succ.txt
+# ~40m, 2899258 graphs
+
+# found 3 big refuters for 33 edges, but slow so applied them to 34 edges where fewer
+$ ./target/release/graphy-u256 cull -f output/refuters-20-33b.txt --survivors 20 output/cull-20-24-succ-succ-succ-succ-succ-succ-succ-succ-succ-succ.txt > output/cull-20-34.txt
+# 175394 survivors
+
+# Two refuters knock out all 37-edge candidates, apply to 34.
+$ ./target/release/graphy-u256 cull -l 195956642801484303747832387453680916772360957097111153076,24517587412417183762888754402330718243551696782295327239 --survivors 20 output/cull-20-34.txt > output/cull-20-34a.txt
+# 112480 survivors
+
+# ingraph-seek refutes all 36-edge candidates; new bound <=35
+# apply to 35, refutes all: `output/seek-20-35.csv` - new bound <=34
+# ingraph-seek against 34 candidates
+
+$ ./target/release/graphy-u256 ingraph-seek --bailout 0 --seed-file <(shuf output/refuters-20-35.txt) --expiration 0 20 <(grep None output/cull-20-34b.txt) >output/seek-20-34c.csv
+# 51 refuters used, 516 survivors
+
+$ python3 scripts/orbital_sat.py --binary target/release/graphy-u256     --order 20 --candidates output/batches/all20  --ledger output/orbital-20-34.sqlite   --preset squares --preset triples --preset cyclic --preset binary  --max-variables 23 --work new  --seconds 10 --jobs 6 --rng-seed 2026120401 > output/orbital20-34-sat-1.csv 2> output/orbital20-34-sat-1.log
+
+# orbital_sat found 961813396259737184122177166343767377174492609905853451877, which refuted all 516 - new bound <=33
+# Gather top 5 refuters from ingraph-seek, and these other ones, see how they do
+$ ./target/release/graphy-u256 cull -f output/refuters-20-33c.txt --survivors 20 output/cull-20-24-succ-succ-succ-succ-succ-succ-succ-succ-succ.txt > output/cull-20-33a.txt
+# ~244m, 1491 survivors
+# (didn't use refstat to order so might have been faster)
+
+# Do rest from ingraph-seek, ordered by most used first
+$ ./target/release/graphy-u256 cull -f output/refuters-20-33d.txt --survivors 20 output/cull-20-33a.txt > output/cull-20-33b.txt
+# ~22s, 559 survivors; only 20 refuters actually used
+
+$ python3 scripts/orbital_sat.py --binary target/release/graphy-u256     --order 20 --candidates output/batches/all20  --ledger output/orbital-20-33.sqlite   --preset squares --preset triples --preset cyclic --preset binary  --max-variables 23 --work new  --seconds 10 --jobs 6 --rng-seed 2026120401  > output/orbital20-33-sat-1.csv 2> output/orbital20-33-sat-1.log
+
+# kept killing process and refiltering on found refuters, cull results in `output/cull-20-33-sat-?.csv`
+# on 4th run, all refuted; new bound <=32
+

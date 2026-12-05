@@ -1,0 +1,138 @@
+$ for i in $(seq 1 20); do geng -l -X100 18 18:18 $((SRANDOM%1200000))/1200000; done > output/sample-18a.g6
+$ python3 scripts/orbitals.py 18 77 77 --family all --graph6 | uniqg -q > output/orbitals-18.g6
+$ ./target/release/graphy-u256 ingraph-seek --bailout 0 --seed-file output/orbitals-18.g6 18 output/sample-18a.g6 > output/sampseek-18-18.csv
+# -> Killed after ~20h
+# Stuck on candidate 1329268563080305633988669656996007944 (Q?????C????????c?HO?M?FDw_?)
+$ ./target/release/graphy-u256 is-subgraph 1329268563080305633988669656996007944 / 615220134502691169874691659634381667188743
+# -> takes ~7m
+
+# But all 370 that finished were refuted!
+
+$ sed 's/.*Some(//;s/).*//' output/sampseek-18-18.csv |sort -un | ./target/release/graphy-u256 canon 18 /dev/stdin | sort -un > output/refuters-18-18.txt
+# -> 260 refuters
+
+$ for i in $(seq 1 100); do geng -l -X3 18 18:18 $((SRANDOM%200000))/200000; done > output/sample-18-18b.g6
+# -> 105995 graphs
+
+$ ./target/release/graphy-u256 ingraph-seek --bailout 0 --seed-file output/refuters-18-18.txt 18 output/sample-18-18b.g6 | grep None | wc -l
+2390
+
+$ ./target/release/graphy-u256 random 18 18 --count 10000 > output/sample-18-18c.txt
+# takes 6m due to canonicalization
+
+$ ./target/release/graphy-u256 ingraph-seek --bailout 0 --seed-file output/refuters-18-18.txt 18 output/sample-18-18c.txt | grep None | wc -l
+31
+# -> lopsided distribution, presumably explaining much lower proportion
+
+
+# 2026-11-09
+
+$ ./target/matcher/release/graphy-u256 ingraph-seek --bailout 0 --seed-file output/refuters-18-18.txt --expiration 0 18 output/sample-18-18b.g6 | grep None > output/sampseek-18-18a.csv
+# ~73s, eliminates a handful more candidates above default expiration, which runs in ~3s
+
+$ ./target/matcher/release/graphy-u256 ingraph-seek --bailout 0 --seed-file output/orbitals-18.g6 18 --expiration 0 <(./target/matcher/release/graphy-u256 canon 18 output/sampseek-18-18a.csv) > output/sampseek-18-18b.csv 
+# hung on 5th for hours
+
+# Random runs collecting refuters all night, shuffling, starting, killing, more orbitals.
+# iterate ingraph-seek on validation set multiple times to remove redundants
+# output/refuters-18-18e.txt - 100 refuters
+# It'll have to do.
+
+$ for i in $(seq 0 99); do time geng 18 18:18 $i/100 | RAYON_NUM_THREADS=4 ./target/matcher/release/graphy-u256 cull 18 /dev/stdin output/refuters-18-18e.txt | grep None > output/seek-18-18-p$i.csv ; done
+# very lumpy even at /100; probably 20 or even 10 would be better; ~100m run
+
+# Picked up 4 more in another run.
+$ ./target/matcher/release/graphy-u256 ingraph-seek --seeds 1381970391537929255832777724090669982380466695,1425875653598892210841919838408551139179511871,2815163588813587472081405484170661453541539838,10060315848750640002618858825260015056455694411 --bailout 0 --expiration 0 18  <(cat output/seek-18-18-p*) | grep None > output/seek-18-18-tot.csv
+# -> 419700 graphs
+
+$ ./target/matcher/release/graphy-u256 successors 18 output/seek-18-18-tot.csv > output/seek-18-18-succ.csv
+# ~18m, 451491 graphs; right on the edge of convergence; oops extension should be .txt
+
+$ ./target/matcher/release/graphy-u256 successors --internal-labels 18 output/seek-18-18-succ.csv > output/seek-18-18-succ-succ.csv
+# ~10m, 468042 graphs
+
+$ ./target/matcher/release/graphy-u256 successors --internal-labels 18 output/seek-18-18-succ-succ.csv > output/seek-18-18-succ-succ-succ.csv
+# ~10m, 464825 graphs; it actually fell
+
+$ ./target/matcher/release/graphy-u256 successors --internal-labels 18 output/seek-18-18-succ-succ-succ.csv > output/seek-18-18-succ-succ-succ-succ.csv
+# ~10m, 419971 graphs
+
+$ ./target/matcher/release/graphy-u256 successors --internal-labels 18 output/seek-18-18-succ-succ-succ-succ.csv > output/seek-18-18-succ-succ-succ-succ-succ.csv
+# ~8.5m, 326663 graphs
+
+$ ./target/matcher/release/graphy-u256 successors --internal-labels 18 output/seek-18-18-succ-succ-succ-succ-succ.csv > output/seek-18-18-succ-succ-succ-succ-succ-succ.csv
+# ~6.5m, 207098 graphs
+# tried sampling and reapplying orbitals but too slow
+
+$ ./target/matcher/release/graphy-u256 successors 18 output/seek-18-18-succ-succ-succ-succ-succ-succ.csv > output/seek-18-18-succ-succ-succ-succ-succ-succ-succ.csv
+# ~7m, 97629 graphs
+
+# Collect orbital refuters in output/refuters-18-25.txt after killing shuffled sampled runs.
+$ ./target/matcher/release/graphy-u256 ingraph-seek --bailout 0 --expiration 0 --seed-file output/refuters-18-25.txt 18 output/seek-18-18-succ-succ-succ-succ-succ-succ-succ.csv | grep None > output/seek-18-25.csv
+# 50140 graphs, not a huge reduction
+
+$ ./target/matcher/release/graphy-u256 successors --internal-labels 18 output/seek-18-25.csv > output/seek-18-25-succ.csv
+# ~1m, 8765 graphs
+
+$ ./target/matcher/release/graphy-u256 successors --internal-labels 18 output/seek-18-25-succ.csv > output/seek-18-25-succ-succ.csv 
+# 703 graphs
+
+$ ./target/matcher/release/graphy-u256 successors --internal-labels 18 output/seek-18-25-succ-succ.csv > output/seek-18-25-succ-succ-succ.csv
+# 28 graphs
+
+$ ./target/matcher/release/graphy-u256 successors --internal-labels 18 output/seek-18-25-succ-succ-succ.csv > output/seek-18-25-succ-succ-succ-succ.csv
+# 0 graphs; upper bound of 28 established
+
+$ ./target/matcher/release/graphy-u256 ingraph-seek --bailout 0 --seed-file output/orbitals-18.g6 18 --expiration 0 output/seek-18-25-succ-succ-succ.csv > output/seek-18-28.csv
+# aborted after ~5m when I realized refuters found so far were enough to kill whole set, reducing bound to 27
+# collected in output/refuters-18-28.txt
+
+$ ./target/matcher/release/graphy-u256 ingraph-seek --bailout 0 --expiration 0 --seed-file output/refuters-18-28.txt 18 output/seek-18-25-succ-succ.csv | grep None > output/seek-18-26a.csv
+# 356 graphs
+
+$ ./target/matcher/release/graphy-u256 ingraph-seek --bailout 0 --seed-file output/orbitals-18a.g6 18 --expiration 0 output/seek-18-27a.csv > output/seek-18-27b.csv
+# killed when I realized two refuters would trim way down
+
+$ ./target/matcher/release/graphy-u256 ingraph-seek --bailout 0 --expiration 0 --seeds 6048733871120215927797147865838141091091021824,10034704762252166061063183558501247180337085279 18 output/seek-18-27a.csv | grep None > output/seek-18-27c.csv
+# 48 survivors
+
+$ ./target/matcher/release/graphy-u256 ingraph-seek --bailout 0 --seed-file output/orbitals-18.g6 18 --expiration 0 output/seek-18-27c.csv > output/seek-18-27d.csv
+# ~170m, 28 survivors
+$ ./target/matcher/release/graphy-u256 canon 18 <(grep None output/seek-18-27d.csv) |sort -n > output/seek-18-27d-slim.txt
+
+$ ./target/matcher/release/graphy-u256 ingraph-seek --bailout 0 --seed-file output/orbitals-18a.g6 18 --expiration 0 output/seek-18-27d-slim.txt > output/seek-18-27e.csv
+# killed after first refuter found to reduce to 14 survivors
+
+$ ./target/matcher/release/graphy-u256 ingraph-seek --bailout 0 --expiration 0 --seeds 4763205310996364529974275748910308115728622087 18 output/seek-18-27d-slim.txt | grep None > output/seek-18-27f.csv
+# 14 survivors
+
+$ ./target/matcher/release/graphy-u256 ingraph-seek --bailout 0 --seed-file output/orbitals-18a.g6 18 --expiration 0 output/seek-18-27f.csv > output/seek-18-27g.csv
+# 4 survivors
+
+$ ./target/matcher/release/graphy-u256 ingraph-seek --bailout 0 --seed-file output/orbitals-18b.g6 18 --expiration 0 <(grep None output/seek-18-27g.csv) > output/seek-18-27h.csv
+# 1 survivor
+
+$ python3 scripts/orbital_sat.py --binary target/matcher/release/graphy-u256     --order 18 --candidates <(echo 516905680603872919552)    --ledger output/orbital-18-27.sqlite   --preset squares --preset triples --preset cyclic --preset binary  --max-variables 29 --work new    --seconds 60 --jobs 6 --rng-seed 2026111001 > output/orbital18-27-sat-1.csv 2> output/orbital18-27-sat-1.log
+# refutation found: 5686776798800173242809722384808178128687448000
+# upper bound now 26
+
+$ { sed 's/.*Some(//;s/).*//' <(grep Some output/seek-18-2[78]* ); echo 5686776798800173242809722384808178128687448000; } | ./target/matcher/release/graphy-u256 canon 18 /dev/stdin | sort -un > output/refuters-18-27.txt
+# Sanity check
+$ ./target/matcher/release/graphy-u256 ingraph-seek --bailout 0 --seed-file output/refuters-18-27.txt 18 --expiration 0 output/seek-18-25-succ-succ.csv
+# -> nothing
+
+$ ./target/matcher/release/graphy-u256 ingraph-seek --bailout 0 --seed-file output/refuters-18-27.txt 18 --expiration 0 output/seek-18-25-succ.csv | grep None > output/seek-18-26a.csv
+# -> 699 graphs
+
+# Retry old refuters just in case
+$ ./target/matcher/release/graphy-u256 ingraph-seek --bailout 0 --seed-file <(cat output/refuters-18-*) --expiration 0 18 output/seek-18-26a.csv > output/seek-18-26b.csv
+# -> 686 graphs (13 refuted by same one)
+# 11417963703997803082376931532022599101472482527 found in orbital scan refuted 39 more
+
+# Let's try orbital_sat with a huge set (647).
+$ python3 scripts/orbital_sat.py --binary target/matcher/release/graphy-u256     --order 18 --candidates output/batches/all18   --ledger output/orbital-18-26.sqlite   --preset squares --preset triples --preset cyclic --preset binary  --max-variables 23 --work new    --seconds 10 --jobs 6 --rng-seed 2026111001 > output/orbital18-26-sat-1.csv 2> output/orbital18-26-sat-1.log
+# Abort when refuters are found and checked to kill 157.
+# down to 490 survivors
+
+# kept doing this, got down to 304 in output/batches/all18
+

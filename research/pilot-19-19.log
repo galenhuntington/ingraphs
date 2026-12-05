@@ -1,0 +1,105 @@
+$ for i in $(seq 1 100); do geng -l -X3 19 19:19 $((SRANDOM%200000))/200000; done > output/sample-19-19a.g6
+
+$ python3 scripts/orbitals.py 19 86 86 --family cyclic --graph6 | uniqg -q > output/orbitals-19-86-cyc.g6
+# -> 5385 graphs
+
+$ python3 scripts/orbitals.py 19 86 86 --family layers --graph6 | uniqg -q > output/orbitals-19-86-lay.g6
+# -> 39918 graphs
+
+$ perl -nE 'print if rand()<0.01' < output/sample-19-19a.g6 > output/sample-19-19a-100.g6
+
+$ ./target/matcher/release/graphy-u256 ingraph-seek --bailout 0 --seed-file <(shuf output/orbitals-19-86-cyc.g6) --expiration 0 19 <(shuf output/sample-19-19a-100.g6) > output/sampseek-19-19a.csv
+# killed after ~3h stuck at one a while; 40 refuted out of 40, ~96.7% coverage in large set
+
+$ sed 's/.*Some(//;s/).*//' output/sampseek-19-19a.csv | sort -un >output/refuters-19-a.txt
+$ ./target/matcher/release/graphy-u256 ingraph-seek --bailout 0 --expiration 0 --seed-file tmpseeds 19 output/sample-19-19a.g6 | grep None > output/sample-19-19a-left1.csv
+# -> 17498 survivors
+
+$ ./target/matcher/release/graphy-u256 ingraph-seek --bailout 0 --seed-file <(shuf output/orbitals-19-86-cyc.g6) --expiration 0 19 <(shuf output/sample-19-19a-left1.csv) > output/sampseek-19-19b.csv
+# killed when it seemed stuck; got two new refuters with 1662 refutations
+
+# Try layers
+$ ./target/matcher/release/graphy-u256 ingraph-seek --bailout 0 --seed-file <(shuf output/orbitals-19-86-lay.g6) --expiration 0 19 <(shuf output/sample-19-19a-left1.csv) > output/sampseek-19-19c.csv
+
+# Kept doing this over and over up to h
+$ sed 's/.*Some(//;s/).*//' <(grep Some output/sampseek-19-19[bcdefgh].csv) | sort -un >output/refuters-19-b.txt
+$ ./target/matcher/release/graphy-u256 ingraph-seek --bailout 0 --expiration 0 --seed-file output/refuters-19-b.txt 19 output/sample-19-19a-left1.csv | grep None > output/sample-19-19a-left2.csv
+# -> 13257 survivors; still way too many
+
+# Diminishing returns; new type.
+$ python3 scripts/orbitals.py 19 87 88 --family cyclic --graph6 | uniqg -q > output/orbitals-19-87-88-cyc.g6
+$ ./target/matcher/release/graphy-u256 ingraph-seek --bailout 0 --seed-file <(shuf output/orbitals-19-87-88-cyc.g6) --expiration 0 19 <(shuf output/sample-19-19a-left2.csv) > output/sampseek-19-19i.csv
+# Killed; one refuter works great, the other is slow so dropped.
+# 4 minutes for is-subgraph 9114780138335348695846175417739572054874602340352 / 2993109770009177542295269196638852310788417754530890
+$ echo 23372786537323114074060762156338248785152673054720 > output/refuters-19-c.txt
+$ ./target/matcher/release/graphy-u256 ingraph-seek --bailout 0 --expiration 0 --seeds 23372786537323114074060762156338248785152673054720 19 output/sample-19-19a-left2.csv | grep None > output/sample-19-19a-left3.csv 
+# -> 7443 survivors
+
+# Continue like this; reject about half as too slow (and sampling suggests not that effective anyway)
+$ echo 1403040858148485569432778832519511142688040119435264 >> output/refuters-19-c.txt
+$ echo 657646500337174048686420779146560939328157767501972 >> output/refuters-19-c.txt
+# -> together knock out 247
+$ ./target/matcher/release/graphy-u256 ingraph-seek --bailout 0 --expiration 0 --seeds 1403040858148485569432778832519511142688040119435264,657646500337174048686420779146560939328157767501972 19 output/sample-19-19a-left2.csv | grep None > output/sample-19-19a-left4.csv
+# -> 7196 survivors
+
+$ python3 scripts/orbitals.py 19 87 88 --family layers --graph6 | uniqg -q > output/orbitals-19-87-88-lay.g6
+$ ./target/matcher/release/graphy-u256 ingraph-seek --bailout 0 --seed-file <(shuf output/orbitals-19-87-88-lay.g6) --expiration 0 19 <(shuf output/sample-19-19a-left4.csv) > output/sampseek-19-19l.csv
+# -> run multiple times till stalls, find no refuters
+
+
+$ python3 scripts/orbitals.py 19 89 91 --family cyclic --graph6 | uniqg -q > output/orbitals-19-89-91-cyc.g6
+$ ./target/matcher/release/graphy-u256 ingraph-seek --bailout 0 --seed-file <(shuf output/orbitals-19-89-91-cyc.g6) --expiration 0 19 <(shuf output/sample-19-19a-left4.csv) > output/sampseek-19-19l.csv
+# -> pick up one but it's slow
+$ ./target/matcher/release/graphy-u256 ingraph-seek --bailout 0 --seed-file <(shuf output/orbitals-19-89-91-cyc.g6) --expiration 0 19 <(shuf output/sample-19-19a-left4.csv) > output/sampseek-19-19m.csv
+# -> one star refuter knocks out nearly half; others are slow but slow cases mostly taken out
+$ ./target/matcher/release/graphy-u256 ingraph-seek --bailout 0 --expiration 0 --seeds 11680684234333925597344484458199365992250255343616 19 output/sample-19-19a-left4.csv | grep None > output/sample-19-19a-left5.csv
+# -> 3595 survivors
+$ sed 's/.*Some(//;s/).*//' <(grep Some output/sampseek-19-19m.csv) | sort -un >output/refuters-19-e.txt
+$ ./target/matcher/release/graphy-u256 ingraph-seek --bailout 0 --expiration 0 --seed-file output/refuters-19-e.txt 19 | grep None > output/sample-19-19a-left5.csv
+# kind of slow (~4.5m) and refuter 2992801393125376027220620946964820370738294482272256 dominates
+# -> 1784 survivors
+# maybe can continue
+
+# grabbed a few more orbitals but switched techniques
+
+# New technique is needed.
+$ cat output/refuters-19-* | ./scripts/refstat.sh output/sample-19-19a.g6 > output/refstat19.txt
+# Pick best.
+# Add cull --survivors option and recompile.
+# New larger sample.
+$ for i in $(seq 1 200); do geng -l -X3 19 19:19 $((SRANDOM%200000))/200000; done 2> /dev/null | RAYON_NUM_THREADS=6 ./target/release/graphy-u256 cull --survivors 19 /dev/stdin <(echo 11680684234333925597344484458199365992250255343616) > output/sample-19-19b-filt1.csv
+$ cat output/refuters-19-* | ./scripts/refstat.sh output/sample-19-19b-filt1.csv > output/refstat19a.txt
+# Pick another.
+$ RAYON_NUM_THREADS=6 ./target/release/graphy-u256 cull --survivors 19 output/sample-19-19b-filt1.csv <(echo 2992801393125376027220620946964820370738294482272256) > output/sample-19-19b-filt2.csv
+
+# Kept going, assembled a library of 18.
+# But they hit slow cases against the whole set, so kept deleting them.
+# Not very systematic, brought it down to 6.  Easier to deal with a small set.
+$ for i in $(seq 1 19); do time geng 19 19:19 $i/20 | RAYON_NUM_THREADS=6 ./target/release/graphy-u256 cull --survivors 19 /dev/stdin output/refuters-19-run.txt > output/seek-19-19-p$i.csv ; done
+# -> took ~34m, most seemed to be in geng
+# (for 0 I ran a larger library that took ~23m by itself)
+# -> 3167239 survivors
+
+$ ./target/release/graphy-u256 successors --internal-labels 19 <(cat output/seek-19-19-p*) > output/seek-19-19-succ.txt 
+# -> ~91m (minutes), 3672923 graphs, tolerable growth
+
+$ ./target/release/graphy-u256 successors --internal-labels 19 output/seek-19-19-succ.txt > output/seek-19-19-succ-succ.txt
+# -> ~103m, 3833567 graphs
+
+$ ./target/release/graphy-u256 successors --internal-labels 19 output/seek-19-19-succ-succ.txt > output/seek-19-19-succ-succ-succ.txt
+# -> ~106m, 3727634 graphs
+
+$ ./target/release/graphy-u256 successors --internal-labels 19 output/seek-19-19-succ-succ-succ.txt > output/seek-19-19-succ-succ-succ-succ.txt
+# -> ~101m, 3491776 graphs
+
+
+#  This continued.
+#  Eventually with orbitals and orbital_sat bound was reduced to 29.
+# Confirmation:
+$ ./target/release/graphy-u256 ingraph-seek --bailout 0 --expiration 0 --seed-file output/refuters-19-30.txt 19 output/seek-19-19-succ-succ-succ-succ-succ-succ-succ-succ-succ-succ-succ.txt > output/confirm-19-30.csv 
+# -> 0 survivors
+
+# 29-edge survivors are currently over a thousand
+
+# For proofs/19.sh I redid it using only the 6 including for 0/20; the sets were larger, but the same refuters for 30 edges still were adequate.
+
