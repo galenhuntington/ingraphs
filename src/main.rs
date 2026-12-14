@@ -293,18 +293,28 @@ fn miss_counts(gr: &Graph) -> (usize, usize, u128) {
     counts
 }
 
-fn successors(size: usize, pool: impl Iterator<Item=BitNum>, internal_labels: bool) {
+fn successors(size: usize, pool: impl Iterator<Item=BitNum>, steps: usize, internal_labels: bool) {
     use rayon::prelude::*;
     use std::io::Write;
+    let mut pool = successors::normalize(size, pool);
+    eprintln!("Input: {}", pool.len());
+    for i in 1..steps {
+        pool = successors::step(size, &pool);
+        eprintln!("At +{i}: {}", pool.len());
+    }
+    let iter = successors::extend(size, pool);
     let mut out = std::io::BufWriter::new(std::io::stdout().lock());
-    for batch in batches::batches(successors::generate(size, pool), 1024) {
+    let mut total = 0;
+    for batch in batches::batches(iter, 1024) {
         // Internal keys are deliberately NOT the public decimal convention.
         let result: Vec<_> = batch.into_par_iter().map(|g|
             if internal_labels { g.bits() } else { enumerate::to_best(&g).bits() }
         ).collect();
+        total += result.len();
         for bits in result { writeln!(out, "{}", bits).unwrap(); }
         out.flush().unwrap();
     }
+    eprintln!("Final +{steps}: {}", total);
 }
 
 
@@ -444,6 +454,9 @@ enum C {
         size: usize,
         /// Graphs file
         path: String,
+        /// Number of successor steps.
+        #[arg(long, default_value_t = 1)]
+        steps: usize,
         /// Keep fast internal canonical labels in output, e.g. for chained successors
         #[arg(short, long)]
         internal_labels: bool,
@@ -682,10 +695,10 @@ pub fn main() {
                 bits, gr, bits.count_ones(), bits.show_bits(), tools::count_symmetries(&gr),
                 tools::build_sorted_row(&gr));
         }
-        C::Successors { size, path, internal_labels } => {
+        C::Successors { size, path, steps, internal_labels } => {
             note_threads();
             let pool = tools::read_graphs(size, &path);
-            successors(size, pool, internal_labels);
+            successors(size, pool, steps, internal_labels);
         }
         C::IsSubgraph { table, color, graphs } => {
             let (subs, sups) = parse_subgraph_args(graphs).unwrap_or_else(||

@@ -2,16 +2,17 @@
 use crate::{
     base::{BitNum, Bits, Graph, MAX_SIZE, bit},
     batches::batches,
-    canon,
+    canon::{self, Key},
 };
 use rayon::prelude::*;
 use std::collections::BTreeSet;
 
 const BATCH_SIZE: usize = 1024;
 
-pub fn generate(size: usize, pool: impl Iterator<Item = BitNum>) -> impl Iterator<Item = Graph> {
+/// Canonicalize an arbitrary input pool, e.g. from geng, labelg, or a
+/// different nauty version, deduplicating isomorphs.
+pub fn normalize(size: usize, pool: impl Iterator<Item=BitNum>) -> BTreeSet<Key> {
     assert!(size <= MAX_SIZE, "unsupported graph order");
-    // Normalize even if input is from geng, labelg, or a different nauty version.
     let mut normalized = BTreeSet::new();
     for batch in batches(pool, BATCH_SIZE) {
         let keys: Vec<_> = batch
@@ -20,7 +21,39 @@ pub fn generate(size: usize, pool: impl Iterator<Item = BitNum>) -> impl Iterato
             .collect();
         normalized.extend(keys);
     }
-    let pool = normalized;
+    normalized
+}
+
+/// One step: successors of normalized pool as Key set for refeeding
+pub fn step(size: usize, pool: &BTreeSet<Key>) -> BTreeSet<Key> {
+    let mut next = BTreeSet::new();
+    for batch in batches(candidates(size, pool).into_iter(), BATCH_SIZE) {
+        let keys: Vec<_> = batch
+            .into_par_iter()
+            .filter(|&key| survives(size, pool, key))
+            .collect();
+        next.extend(keys);
+    }
+    next
+}
+
+/// One step, streamed, as graphs
+pub fn extend(size: usize, pool: BTreeSet<Key>) -> impl Iterator<Item=Graph> {
+    let extensions = candidates(size, &pool);
+    // Every worker consults the SAME complete pool. Batching the work does
+    // not partition the mathematical frontier. Collect preserves key order.
+    batches(extensions.into_iter(), BATCH_SIZE).flat_map(move |batch| {
+        batch
+            .into_par_iter()
+            .filter(|&key| survives(size, &pool, key))
+            .map(|key| key.graph(size))
+            .collect::<Vec<_>>()
+    })
+}
+
+/// All one-edge extensions of pool members, deduplicated.
+fn candidates(size: usize, pool: &BTreeSet<Key>) -> BTreeSet<Key> {
+    assert!(size <= MAX_SIZE, "unsupported graph order");
     let mut extensions = BTreeSet::new();
     for batch in batches(pool.iter().copied(), BATCH_SIZE) {
         // Deduplicate in thread-local sets, then merge a bounded batch into
@@ -38,28 +71,24 @@ pub fn generate(size: usize, pool: impl Iterator<Item = BitNum>) -> impl Iterato
             });
         extensions.extend(partial);
     }
-    // Every worker consults the SAME complete pool. Batching the work does
-    // not partition the mathematical frontier. Collect preserves key order.
-    batches(extensions.into_iter(), BATCH_SIZE).flat_map(move |batch| {
-        batch
-            .into_par_iter()
-            .filter_map(|key| {
-                let gr = key.graph(size);
-                // Stop at the first missing retraction. Repeated isomorphic retractions
-                // are harmless; avoid allocating a set for each candidate extension.
-                let mut remaining = gr.bits();
-                while remaining != 0 {
-                    let b = remaining.trailing_zeros();
-                    remaining &= remaining - 1;
-                    let retraction = Graph::from_bits(size, gr.bits() ^ bit(b as usize));
-                    if !pool.contains(&canon::key(&retraction)) {
-                        return None;
-                    }
-                }
-                Some(gr)
-            })
-            .collect::<Vec<_>>()
-    })
+    extensions
+}
+
+/// Whether every one-edge retraction of `key` is in the pool.
+fn survives(size: usize, pool: &BTreeSet<Key>, key: Key) -> bool {
+    let gr = key.graph(size);
+    // Stop at the first missing retraction. Repeated isomorphic retractions
+    // are harmless; avoid allocating a set for each candidate extension.
+    let mut remaining = gr.bits();
+    while remaining != 0 {
+        let b = remaining.trailing_zeros();
+        remaining &= remaining - 1;
+        let retraction = Graph::from_bits(size, gr.bits() ^ bit(b as usize));
+        if !pool.contains(&canon::key(&retraction)) {
+            return false;
+        }
+    }
+    true
 }
 
 #[cfg(test)]
@@ -82,6 +111,11 @@ mod tests {
                     .all(|r| pool.contains(r))
             })
             .collect()
+    }
+
+    pub fn generate(size: usize, pool: impl Iterator<Item = BitNum>)
+            -> impl Iterator<Item = Graph> {
+        extend(size, normalize(size, pool))
     }
 
     #[test]
