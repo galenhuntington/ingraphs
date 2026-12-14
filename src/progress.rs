@@ -1,8 +1,7 @@
-use std::cell::Cell;
 use std::time::{Instant,Duration};
 
 pub struct Progress {
-    next: Cell<Instant>,
+    next: Instant,
 }
 
 impl Progress {
@@ -10,11 +9,11 @@ impl Progress {
         Self { next: Instant::now().into() }
     }
     #[inline]
-    pub fn tick(&self, str: impl Fn() -> String) {
+    pub fn tick(&mut self, str: impl Fn() -> String) {
         let now = Instant::now();
-        if now > self.next.get() {
+        if now > self.next {
             eprint!("\x1b[0K ⏳ {}\r", str());
-            self.next.set(now + Duration::from_millis(250));
+            self.next = now + Duration::from_millis(250);
         }
     }
     #[inline]

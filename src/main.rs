@@ -68,7 +68,7 @@ fn stats(path: String) {
 fn ingraph_scan(size: usize, pool: impl Iterator<Item=Graph>) {
     let all = read::<BitNum>(size);
     // let mut count = 0;
-    let progress = progress::Progress::new();
+    let mut progress = progress::Progress::new();
         // |(i, celen, val)| format!("{} {} ({})", i, celen, val));
     let mut counterexamples = BTreeSet::new();
     for (i, gr) in pool.enumerate() {
@@ -95,7 +95,7 @@ fn ingraph_scan(size: usize, pool: impl Iterator<Item=Graph>) {
 }
 
 fn ingraph_seek(pool: impl Iterator<Item=Graph>, bailout: usize, expiration: usize, seeds: &[BitNum], rng_seed: Option<u64>) {
-    let progress = progress::Progress::new();
+    let mut progress = progress::Progress::new();
     let no_time = Duration::from_secs(0);
     let mut counterexamples: BTreeSet<_> = seeds.iter().map(|&ce| (no_time, ce, 0)).collect();
     // Lazy preparation keeps untouched seeds cheap. The iterator API can
@@ -201,7 +201,8 @@ fn cull(size: usize, candidates: impl Iterator<Item=BitNum>, library: &[BitNum],
             let mut items = info.lock().unwrap();
             items.0 += 1;
             if hit.is_none() { items.1 += 1 }
-            items.2.tick(|| output(items.0, items.1));
+            let (done, survived, _) = *items;
+            items.2.tick(|| output(done, survived));
             (g, hit)
         }).collect();
         for (g, hit) in results {
