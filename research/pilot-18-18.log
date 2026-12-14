@@ -8,7 +8,7 @@ $ ./target/release/graphy-u256 is-subgraph 1329268563080305633988669656996007944
 
 # But all 370 that finished were refuted!
 
-$ sed 's/.*Some(//;s/).*//' output/sampseek-18-18.csv |sort -un | ./target/release/graphy-u256 canon 18 /dev/stdin | sort -un > output/refuters-18-18.txt
+$ sed 's/.*Some(//;s/).*//' output/sampseek-18-18.csv |sort -un | ./target/release/graphy-u256 canon 18 - | sort -un > output/refuters-18-18.txt
 # -> 260 refuters
 
 $ for i in $(seq 1 100); do geng -l -X3 18 18:18 $((SRANDOM%200000))/200000; done > output/sample-18-18b.g6
@@ -38,7 +38,7 @@ $ ./target/matcher/release/graphy-u256 ingraph-seek --bailout 0 --seed-file outp
 # output/refuters-18-18e.txt - 100 refuters
 # It'll have to do.
 
-$ for i in $(seq 0 99); do time geng 18 18:18 $i/100 | RAYON_NUM_THREADS=4 ./target/matcher/release/graphy-u256 cull 18 /dev/stdin output/refuters-18-18e.txt | grep None > output/seek-18-18-p$i.csv ; done
+$ for i in $(seq 0 99); do time geng 18 18:18 $i/100 | RAYON_NUM_THREADS=4 ./target/matcher/release/graphy-u256 cull 18 - -f output/refuters-18-18e.txt | grep None > output/seek-18-18-p$i.csv ; done
 # very lumpy even at /100; probably 20 or even 10 would be better; ~100m run
 
 # Picked up 4 more in another run.
@@ -116,7 +116,7 @@ $ python3 scripts/orbital_sat.py --binary target/matcher/release/graphy-u256    
 # refutation found: 5686776798800173242809722384808178128687448000
 # upper bound now 26
 
-$ { sed 's/.*Some(//;s/).*//' <(grep Some output/seek-18-2[78]* ); echo 5686776798800173242809722384808178128687448000; } | ./target/matcher/release/graphy-u256 canon 18 /dev/stdin | sort -un > output/refuters-18-27.txt
+$ { sed 's/.*Some(//;s/).*//' <(grep Some output/seek-18-2[78]* ); echo 5686776798800173242809722384808178128687448000; } | ./target/matcher/release/graphy-u256 canon 18 - | sort -un > output/refuters-18-27.txt
 # Sanity check
 $ ./target/matcher/release/graphy-u256 ingraph-seek --bailout 0 --seed-file output/refuters-18-27.txt 18 --expiration 0 output/seek-18-25-succ-succ.csv
 # -> nothing

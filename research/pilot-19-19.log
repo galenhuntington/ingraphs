@@ -67,15 +67,15 @@ $ cat output/refuters-19-* | ./scripts/refstat.sh output/sample-19-19a.g6 > outp
 # Pick best.
 # Add cull --survivors option and recompile.
 # New larger sample.
-$ for i in $(seq 1 200); do geng -l -X3 19 19:19 $((SRANDOM%200000))/200000; done 2> /dev/null | RAYON_NUM_THREADS=6 ./target/release/graphy-u256 cull --survivors 19 /dev/stdin <(echo 11680684234333925597344484458199365992250255343616) > output/sample-19-19b-filt1.csv
+$ for i in $(seq 1 200); do geng -l -X3 19 19:19 $((SRANDOM%200000))/200000; done 2> /dev/null | RAYON_NUM_THREADS=6 ./target/release/graphy-u256 cull --survivors 19 - -l 11680684234333925597344484458199365992250255343616 > output/sample-19-19b-filt1.csv
 $ cat output/refuters-19-* | ./scripts/refstat.sh output/sample-19-19b-filt1.csv > output/refstat19a.txt
 # Pick another.
-$ RAYON_NUM_THREADS=6 ./target/release/graphy-u256 cull --survivors 19 output/sample-19-19b-filt1.csv <(echo 2992801393125376027220620946964820370738294482272256) > output/sample-19-19b-filt2.csv
+$ RAYON_NUM_THREADS=6 ./target/release/graphy-u256 cull --survivors 19 output/sample-19-19b-filt1.csv -l 2992801393125376027220620946964820370738294482272256 > output/sample-19-19b-filt2.csv
 
 # Kept going, assembled a library of 18.
 # But they hit slow cases against the whole set, so kept deleting them.
 # Not very systematic, brought it down to 6.  Easier to deal with a small set.
-$ for i in $(seq 1 19); do time geng 19 19:19 $i/20 | RAYON_NUM_THREADS=6 ./target/release/graphy-u256 cull --survivors 19 /dev/stdin output/refuters-19-run.txt > output/seek-19-19-p$i.csv ; done
+$ for i in $(seq 1 19); do time geng 19 19:19 $i/20 | RAYON_NUM_THREADS=6 ./target/release/graphy-u256 cull --survivors 19 - -f output/refuters-19-run.txt > output/seek-19-19-p$i.csv ; done
 # -> took ~34m, most seemed to be in geng
 # (for 0 I ran a larger library that took ~23m by itself)
 # -> 3167239 survivors

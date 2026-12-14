@@ -10,7 +10,7 @@ $ export RAYON_NUM_THREADS=5
 # m means minute
 # for peak mem I watched htop so ~1.6G is from other processes
 
-$ time geng -q 20 19:19 | ./target/release/graphy-u256 cull --survivors -f output/refuters-20c.txt 20 /dev/stdin > output/g20a.txt
+$ time geng -q 20 19:19 | ./target/release/graphy-u256 cull --survivors -l 3062009607062758361465810252247673618979215144774533120,2993166771322344439401078197485422856517270546381748,40564819207303340847894502572031,44897512985203299782077123617365544006277108367638591 20 - > output/g20a.txt
 # -> ~50m, 7093287 survivors
 # time dominated by geng
 
@@ -67,7 +67,7 @@ $ ./target/release/graphy-u256 successors -i 20 output/cull-20-24-succ-succ-succ
 # ~40m, 2899258 graphs
 
 # found 3 big refuters for 33 edges, but slow so applied them to 34 edges where fewer
-$ ./target/release/graphy-u256 cull -f output/refuters-20-33b.txt --survivors 20 output/cull-20-24-succ-succ-succ-succ-succ-succ-succ-succ-succ-succ.txt > output/cull-20-34.txt
+$ ./target/release/graphy-u256 cull -l 3062174027999199262524618790312010758518133465761335466,3062009618303812150641632623674092295256558168849286260,1529685063193115890038696192017549704524434600367767582 --survivors 20 output/cull-20-24-succ-succ-succ-succ-succ-succ-succ-succ-succ-succ.txt > output/cull-20-34.txt
 # 175394 survivors
 
 # Two refuters knock out all 37-edge candidates, apply to 34.
@@ -97,4 +97,12 @@ $ python3 scripts/orbital_sat.py --binary target/release/graphy-u256     --order
 
 # kept killing process and refiltering on found refuters, cull results in `output/cull-20-33-sat-?.csv`
 # on 4th run, all refuted; new bound <=32
+
+# attack 32 edges; this time use refstat to choose 8, which makes it a lot faster
+$ ./target/release/graphy-u256 cull -f output/refuters-20-32b.txt 20 output/cull-20-24-succ-succ-succ-succ-succ-succ-succ-succ.txt --survivors > output/cull-20-32a.txt
+# ~16.5m, 3849 survivors
+
+# Add in rest in no particular order
+$ ./target/release/graphy-u256 cull -f output/refuters-20-32c.txt 20 output/cull-20-32a.txt --survivors > output/cull-20-32b.txt
+# ~45s, 3236 survivors
 
