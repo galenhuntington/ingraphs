@@ -18,6 +18,7 @@ use std::collections::{BTreeMap,BTreeSet};
 use matcher::{PreparedColours,PreparedHost,PreparedPattern};
 use clap::{Args,Parser,Subcommand};
 use std::time::{Instant,Duration};
+use std::sync::Mutex;
 
 fn note_threads() {
     eprintln!("Threads: {}", rayon::current_num_threads());
@@ -181,8 +182,7 @@ fn ingraph_check(sub: &Graph, list: impl Iterator<Item=Graph> + Send) -> Option<
 // Test each candidate ingraph against a shared library of counterexamples;
 // a library graph H refutes candidate G if G embeds in neither H nor its
 // complement.  Prints candidate,refuter (or None for survivors).
-// Only one bounded batch is retained. Parallel work preserves input order;
-// all output happens on the calling thread, with no per-row output mutex.
+// Only one bounded batch is retained. Parallel work preserves input order.
 fn cull(size: usize, candidates: impl Iterator<Item=BitNum>, library: &[BitNum],
         survivors: bool, batch_size: usize) -> std::io::Result<()> {
     use rayon::prelude::*;
@@ -190,17 +190,21 @@ fn cull(size: usize, candidates: impl Iterator<Item=BitNum>, library: &[BitNum],
     let library: Vec<PreparedColours> = library.iter()
         .map(|&h| PreparedColours::new(&Graph::from_bits(size, h))).collect();
     let mut out = std::io::BufWriter::new(std::io::stdout().lock());
-    let (mut done, mut survived) = (0u64, 0u64);
+    // let (mut done, mut survived) = (0u64, 0u64);
+    let info = Mutex::new((0, 0, progress::Progress::new())); // done, survived, progress
+    let output = |c, s| format!("Candidates: {}, survivors: {}\r", c, s);
     for batch in batches::batches(candidates, batch_size) {
         let results: Vec<_> = batch.into_par_iter().map(|g| {
             let pattern = PreparedPattern::new(&Graph::from_bits(size, g));
             let hit = library.iter().find(|h| !h.covers(&pattern))
                 .map(|h| h.graph().bits());
+            let mut items = info.lock().unwrap();
+            items.0 += 1;
+            if hit.is_none() { items.1 += 1 }
+            items.2.tick(|| output(items.0, items.1));
             (g, hit)
         }).collect();
-        done += results.len() as u64;
         for (g, hit) in results {
-            if hit.is_none() { survived += 1; }
             if !survivors {
                 writeln!(out, "{},{:?}", g, hit)?;
             } else if hit.is_none() {
@@ -210,9 +214,11 @@ fn cull(size: usize, candidates: impl Iterator<Item=BitNum>, library: &[BitNum],
         // Make every completed batch available even while the input pipe is
         // still open, or a later candidate takes a long time to check.
         out.flush()?;
-        eprint!("Candidates: {}, survivors: {}\r", done, survived);
     }
-    eprintln!("Candidates: {}, survivors: {}", done, survived);
+    let items = info.lock().unwrap();
+    items.2.clear();
+    let (done, survived, _) = *items;
+    eprintln!("{}", output(done, survived));
     Ok(())
 }
 
@@ -499,7 +505,7 @@ enum C {
         #[arg(short, long)]
         survivors: bool,
         /// Maximum candidates buffered at once; output is flushed after each batch
-        #[arg(long, default_value = "32768")]
+        #[arg(long, default_value = "131072")]
         batch_size: std::num::NonZeroUsize,
     },
     /// Grow subgraph-free seed graphs upward, reporting complement coverage

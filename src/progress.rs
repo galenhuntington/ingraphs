@@ -13,9 +13,11 @@ impl Progress {
     pub fn tick(&self, str: impl Fn() -> String) {
         let now = Instant::now();
         if now > self.next.get() {
-            eprint!(" Progress: {}\r", str());
-            self.next.set(now + Duration::from_secs(1));
+            eprint!("\x1b[0K ⏳ {}\r", str());
+            self.next.set(now + Duration::from_millis(250));
         }
     }
+    #[inline]
+    pub fn clear(&self) { eprint!("\x1b[0K") }
 }
 
