@@ -8,12 +8,47 @@ use rayon::prelude::*;
 use std::collections::BTreeSet;
 
 const BATCH_SIZE: usize = 1024;
+// Bound accepted output awaiting the caller, including on a complete level.
+const PARENT_BATCH_SIZE: usize = 256;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum Method {
+    /// Emit only from the least canonical parent; do not retain all extensions.
+    #[default]
+    Owned,
+    /// Retain the deduplicated extension set (the original, higher-memory method).
+    Materialized,
+}
+
+/// Sorted, unique, exact keys. Kept private so binary search and ownership
+/// cannot accidentally be used with an unsorted or non-normalized pool.
+pub struct Pool(Vec<Key>);
+
+impl Pool {
+    fn from_keys(mut keys: Vec<Key>) -> Self {
+        keys.par_sort_unstable();
+        keys.dedup();
+        keys.shrink_to_fit();
+        Self(keys)
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    fn contains(&self, key: &Key) -> bool {
+        self.0.binary_search(key).is_ok()
+    }
+}
 
 /// Canonicalize an arbitrary input pool, e.g. from geng, labelg, or a
 /// different nauty version, deduplicating isomorphs.
-pub fn normalize(size: usize, pool: impl Iterator<Item=BitNum>) -> BTreeSet<Key> {
+pub fn normalize(size: usize, pool: impl Iterator<Item = BitNum>) -> Pool {
     assert!(size <= MAX_SIZE, "unsupported graph order");
-    let mut normalized = BTreeSet::new();
+    let mut normalized = Vec::new();
     for batch in batches(pool, BATCH_SIZE) {
         let keys: Vec<_> = batch
             .into_par_iter()
@@ -21,41 +56,52 @@ pub fn normalize(size: usize, pool: impl Iterator<Item=BitNum>) -> BTreeSet<Key>
             .collect();
         normalized.extend(keys);
     }
-    normalized
+    Pool::from_keys(normalized)
 }
 
-/// One step: successors of normalized pool as Key set for refeeding
-pub fn step(size: usize, pool: &BTreeSet<Key>) -> BTreeSet<Key> {
-    let mut next = BTreeSet::new();
-    for batch in batches(candidates(size, pool).into_iter(), BATCH_SIZE) {
-        let keys: Vec<_> = batch
-            .into_par_iter()
-            .filter(|&key| survives(size, pool, key))
-            .collect();
-        next.extend(keys);
+/// Intermediate steps retain only their accepted output, then sort it for
+/// membership tests at the next step. The final step uses the SAME iterator
+/// directly, without collecting the accepted frontier.
+pub fn step(size: usize, pool: &Pool, method: Method) -> Pool {
+    Pool::from_keys(extend(size, pool, method).collect())
+}
+
+/// One step, streamed, as exact keys. Every worker consults the SAME complete
+/// parent pool. Ordering is deterministic within a method, not across methods.
+pub fn extend(size: usize, pool: &Pool, method: Method) -> Box<dyn Iterator<Item = Key> + '_> {
+    assert!(size <= MAX_SIZE, "unsupported graph order");
+    match method {
+        Method::Owned => Box::new(pool.0.chunks(PARENT_BATCH_SIZE).flat_map(move |batch| {
+            batch
+                .par_iter()
+                .flat_map_iter(|&parent| {
+                    // Local deduplication is essential: several edge additions to
+                    // this parent can produce the same isomorphism class.
+                    canon::bump(&parent.graph(size), true)
+                        .into_iter()
+                        .filter(move |&child| survives(size, pool, child, Some(parent)))
+                })
+                .collect::<Vec<_>>()
+        })),
+        Method::Materialized => {
+            let extensions = candidates(size, pool);
+            Box::new(
+                batches(extensions.into_iter(), BATCH_SIZE).flat_map(move |batch| {
+                    batch
+                        .into_par_iter()
+                        .filter(|&key| survives(size, pool, key, None))
+                        .collect::<Vec<_>>()
+                }),
+            )
+        }
     }
-    next
-}
-
-/// One step, streamed, as graphs
-pub fn extend(size: usize, pool: BTreeSet<Key>) -> impl Iterator<Item=Graph> {
-    let extensions = candidates(size, &pool);
-    // Every worker consults the SAME complete pool. Batching the work does
-    // not partition the mathematical frontier. Collect preserves key order.
-    batches(extensions.into_iter(), BATCH_SIZE).flat_map(move |batch| {
-        batch
-            .into_par_iter()
-            .filter(|&key| survives(size, &pool, key))
-            .map(|key| key.graph(size))
-            .collect::<Vec<_>>()
-    })
 }
 
 /// All one-edge extensions of pool members, deduplicated.
-fn candidates(size: usize, pool: &BTreeSet<Key>) -> BTreeSet<Key> {
+fn candidates(size: usize, pool: &Pool) -> BTreeSet<Key> {
     assert!(size <= MAX_SIZE, "unsupported graph order");
     let mut extensions = BTreeSet::new();
-    for batch in batches(pool.iter().copied(), BATCH_SIZE) {
+    for batch in batches(pool.0.iter().copied(), BATCH_SIZE) {
         // Deduplicate in thread-local sets, then merge a bounded batch into
         // the global set. Collecting a flat parallel iterator here would
         // temporarily retain EVERY raw extension, including duplicates.
@@ -74,8 +120,11 @@ fn candidates(size: usize, pool: &BTreeSet<Key>) -> BTreeSet<Key> {
     extensions
 }
 
-/// Whether every one-edge retraction of `key` is in the pool.
-fn survives(size: usize, pool: &BTreeSet<Key>, key: Key) -> bool {
+/// All retractions must be present. When ownership is requested, `parent`
+/// must also be their least INTERNAL key (not the public least-decimal label).
+/// Every surviving child has exactly one such parent; local dedup above then
+/// ensures exactly one emission without a global extension/seen set.
+fn survives(size: usize, pool: &Pool, key: Key, parent: Option<Key>) -> bool {
     let gr = key.graph(size);
     // Stop at the first missing retraction. Repeated isomorphic retractions
     // are harmless; avoid allocating a set for each candidate extension.
@@ -84,7 +133,8 @@ fn survives(size: usize, pool: &BTreeSet<Key>, key: Key) -> bool {
         let b = remaining.trailing_zeros();
         remaining &= remaining - 1;
         let retraction = Graph::from_bits(size, gr.bits() ^ bit(b as usize));
-        if !pool.contains(&canon::key(&retraction)) {
+        let retract = canon::key(&retraction);
+        if parent.is_some_and(|p| retract < p) || !pool.contains(&retract) {
             return false;
         }
     }
@@ -113,9 +163,15 @@ mod tests {
             .collect()
     }
 
-    pub fn generate(size: usize, pool: impl Iterator<Item = BitNum>)
-            -> impl Iterator<Item = Graph> {
-        extend(size, normalize(size, pool))
+    pub fn generate(
+        size: usize,
+        pool: impl Iterator<Item = BitNum>,
+    ) -> impl Iterator<Item = Graph> {
+        let pool = normalize(size, pool);
+        extend(size, &pool, Method::Owned)
+            .map(|key| key.graph(size))
+            .collect::<Vec<_>>()
+            .into_iter()
     }
 
     #[test]
@@ -137,10 +193,15 @@ mod tests {
                             g.renumber(&Perm::random(&mut rng, size)).bits()
                         })
                         .collect::<Vec<_>>();
-                    let actual = generate(size, shuffled.into_iter())
-                        .map(|g| enumerate::to_best(&g).bits())
-                        .collect();
-                    assert_eq!(expected, actual, "n={size}, stride={stride}");
+                    let normalized = normalize(size, shuffled.into_iter());
+                    for method in [Method::Owned, Method::Materialized] {
+                        let actual: Vec<_> = extend(size, &normalized, method)
+                            .map(|key| enumerate::to_best(&key.graph(size)).bits())
+                            .collect();
+                        let unique: BTreeSet<_> = actual.iter().copied().collect();
+                        assert_eq!(actual.len(), unique.len(), "duplicate emission: {method:?}");
+                        assert_eq!(expected, unique, "n={size}, stride={stride}, {method:?}");
+                    }
                 }
             }
         }
@@ -152,6 +213,20 @@ mod tests {
         assert_eq!(generate(0, std::iter::empty()).count(), 0);
         assert_eq!(generate(1, [0, 0].map(f).into_iter()).count(), 0);
         assert_eq!(generate(3, [1, 1, 2, 4].map(f).into_iter()).count(), 1);
+    }
+
+    #[test]
+    fn repeated_steps_match_both_methods_and_stop_at_empty() {
+        for size in 0..=5 {
+            let mut owned = normalize(size, [BitNum::from(0u8)].into_iter());
+            let mut materialized = normalize(size, [BitNum::from(0u8)].into_iter());
+            for _ in 0..Graph::triangle(size) + 3 {
+                owned = step(size, &owned, Method::Owned);
+                materialized = step(size, &materialized, Method::Materialized);
+                assert_eq!(owned.0, materialized.0);
+            }
+            assert!(owned.is_empty());
+        }
     }
 
     #[test]
@@ -205,6 +280,75 @@ mod tests {
                 .map(|g| (0..g.size).map(|v| g.degree_of(v)).max().unwrap())
                 .collect::<BTreeSet<_>>(),
             BTreeSet::from([1, 2])
+        );
+    }
+
+    /// Container-only comparison: same raw fixed-width values, not a graph
+    /// enumeration or a correctness test of a bound. Run each mode in a fresh
+    /// process under /usr/bin/time to measure peak RSS separately.
+    #[test]
+    #[ignore = "opt-in pool storage benchmark; requires GRAPHY_POOL_BENCH_FILE and GRAPHY_POOL_BENCH_STORAGE"]
+    fn pool_storage_benchmark() {
+        use std::{hint::black_box, time::Instant};
+        let path = std::env::var("GRAPHY_POOL_BENCH_FILE").unwrap();
+        let storage = std::env::var("GRAPHY_POOL_BENCH_STORAGE").unwrap();
+        let order: usize = std::env::var("GRAPHY_POOL_BENCH_ORDER")
+            .unwrap_or_else(|_| MAX_SIZE.to_string())
+            .parse()
+            .unwrap();
+        assert!((2..=MAX_SIZE).contains(&order));
+        let limit: usize = std::env::var("GRAPHY_POOL_BENCH_LIMIT")
+            .unwrap_or_else(|_| "1000000".into())
+            .parse()
+            .unwrap();
+        // Raw values deliberately avoid confounding container costs with
+        // canonicalization. BitNum and Key have identical size and ordering.
+        let input = || tools::read_graphs::<BitNum>(order, &path).take(limit);
+        let started = Instant::now();
+        enum Storage {
+            Vector(Vec<BitNum>),
+            Tree(BTreeSet<BitNum>),
+        }
+        let (pool, len) = match storage.as_str() {
+            "vec" => {
+                let mut keys: Vec<_> = input().collect();
+                keys.sort_unstable();
+                keys.dedup();
+                keys.shrink_to_fit();
+                let len = keys.len();
+                (Storage::Vector(keys), len)
+            }
+            "tree" => {
+                let mut keys = BTreeSet::new();
+                for key in input() {
+                    keys.insert(key);
+                }
+                let len = keys.len();
+                (Storage::Tree(keys), len)
+            }
+            _ => panic!("use vec or tree"),
+        };
+        let build = started.elapsed();
+        // A shared bounded query buffer, with hits and varied edge toggles.
+        let queries: Vec<_> = input()
+            .take(8192)
+            .enumerate()
+            .flat_map(|(i, key)| [key, key ^ bit((37 * i + 17) % Graph::triangle(order))])
+            .collect();
+        let started = Instant::now();
+        let mut hits = 0usize;
+        for _ in 0..100 {
+            for key in &queries {
+                hits += black_box(match &pool {
+                    Storage::Vector(keys) => keys.binary_search(black_box(key)).is_ok(),
+                    Storage::Tree(keys) => keys.contains(black_box(key)),
+                }) as usize;
+            }
+        }
+        eprintln!(
+            "POOL_STORAGE storage={storage} keys={len} build_s={} query_s={} hits={hits}",
+            build.as_secs_f64(),
+            started.elapsed().as_secs_f64()
         );
     }
 }

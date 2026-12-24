@@ -136,6 +136,10 @@ class MatcherCliTests(unittest.TestCase):
                                     env=dict(os.environ, GRAPHY_BINARY=BINARY), timeout=15)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertRegex(result.stdout, r'^45 \S+ 2 complete\n')
+            # The final timestamp closes the last timing interval.
+            lines = result.stdout.splitlines()
+            self.assertEqual(len(lines), 2)
+            self.assertRegex(lines[-1], r'^\d{4}-\d\d-\d\dT')
             result = subprocess.run(command, input='45\n', capture_output=True, text=True,
                                     env=dict(os.environ, GRAPHY_BINARY='/nonexistent'), timeout=15)
             self.assertNotEqual(result.returncode, 0)

@@ -122,14 +122,26 @@ labels directly. This avoids making the legacy canonicalizer the output
 bottleneck. Omit the flag on the last stage if minimum-decimal output is wanted.
 The legacy `--max` path has been removed.
 Normalization, extension generation, retraction checks, and final label
-conversion use Rayon workers (`RAYON_NUM_THREADS=6`, for example). Output
-is deterministic across thread counts. The **complete parent set** and the
-deduplicated extension set still reside in memory; bounded work batches avoid
-retaining all duplicate extensions or all finished output graphs at once.
+conversion use Rayon workers (`RAYON_NUM_THREADS=6`, for example). The default
+`--method owned` emits a child only from its least internal-canonical parent.
+It retains the **complete parent set** in a sorted, deduplicated vector and
+uses binary search for membership. There is no global extension/seen set:
+only local per-parent deduplication and bounded output batches. This saves
+memory at the cost of repeating some retraction checks. `--method materialized`
+retains the original global extension set as a higher-memory alternative.
+Output is deterministic across thread counts within either method, but the
+methods have different output orders. Neither promises public numeric order.
 Do not compute successors independently on frontier shards and concatenate:
 each extension's retractions must be checked against the whole parent set.
-When piping multiple stages, divide the thread budget between processes;
-alternatively run one stage at a time and save its output, as in `proofs/19.sh`.
+`--steps K` performs K positive successor steps in one process without repeated
+parsing/canonicalization or public label conversion between levels; zero is
+rejected. Intermediate steps hold both the current and accepted next frontier
+until the latter is ready. Only the final step streams its accepted output.
+Empty frontiers stop the chain early. The initial normalization buffers all
+input keys before sorting/deduplicating; vector capacity and allocator overhead
+also contribute to peak RSS. This is low-memory, not constant-memory.
+When piping multiple processes, divide the thread budget between them; using
+`--steps` or saving each stage instead avoids overlapping large parent pools.
 `canon`, `enumerate`, `extend`, and `retract` retain their original semantics.
 The minimum-decimal canonicalizer now tries a degree-ordered relabeling as
 an initial upper bound (only if its integer is smaller), before the unchanged
@@ -207,9 +219,11 @@ The first refuter in library order is retained, independently of worker count.
 Only one candidate batch and its results are buffered; the prepared library
 is reused across batches. Input order and duplicates are preserved. Output
 is flushed after every completed batch, even before input EOF. The default
-batch is 4,096; smaller batches reduce output latency but can reduce throughput.
+batch is 131,072; smaller batches reduce output latency but can reduce throughput.
 A slow query delays its batch, not an unlimited queue of buffered results.
-Candidate totals are reported as work completes, rather than counted up front.
+Candidate totals use 64-bit counters and are updated as individual queries
+complete, including within a batch; timed progress updates do not mean those
+results have been flushed to stdout yet. `-` selects stdin for graph files.
 
 For proof pipelines, use `set -o pipefail` and check every producer's exit
 status. An empty/truncated output after an error is **not** a verified bound.
@@ -218,12 +232,22 @@ refuses an existing output directory, and asserts that the final completed
 filter is empty. It keeps internal labels throughout (filtering does not need
 minimum-decimal labels), and leaves completed frontiers available for inspection.
 It does not automatically resume an interrupted proof.
+`proofs/common.sh`, used by `proofs/14.sh`, shares fresh-directory creation,
+pipefail checking, and expected row-count checks. It requires a pipefail-capable
+shell (e.g. Bash); unsupported shells fail before creating proof output.
+Run these recipes from the repository root. A failed run's temporary directory
+is diagnostic output, not a resumable or verified proof stage.
 
 `scripts/refstat.sh CANDIDATES [SECONDS=60] [ORDER=19]` reads decimal refuters
 on stdin. `GRAPHY_BINARY` selects the executable; `RAYON_NUM_THREADS` controls
 workers. Counts explicitly distinguish complete scans from timeout prefixes;
 failed commands are errors, not zero hits. Timeout-prefix counts are only lower
 bounds, and should not be compared as if all refuters checked the same sample.
+Each refuter line starts a timing interval; the final standalone timestamp
+closes the last interval. It is intentionally retained.
+
+See [the December successor report](research/2026-12-23.md) for the ownership
+argument, memory/time comparisons, commit review, and suggested larger runs.
 
 See [the November consolidation report](research/2026-11-26.md) for review
 findings, measured comparisons, and the next ledger/proof-optimization steps.

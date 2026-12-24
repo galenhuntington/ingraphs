@@ -190,9 +190,8 @@ fn cull(size: usize, candidates: impl Iterator<Item=BitNum>, library: &[BitNum],
     let library: Vec<PreparedColours> = library.iter()
         .map(|&h| PreparedColours::new(&Graph::from_bits(size, h))).collect();
     let mut out = std::io::BufWriter::new(std::io::stdout().lock());
-    // let (mut done, mut survived) = (0u64, 0u64);
-    let info = Mutex::new((0, 0, progress::Progress::new())); // done, survived, progress
-    let output = |c, s| format!("Candidates: {}, survivors: {}\r", c, s);
+    let info = Mutex::new((0u64, 0u64, progress::Progress::new())); // done, survived, progress
+    let output = |c, s| format!("Candidates: {}, survivors: {}", c, s);
     for batch in batches::batches(candidates, batch_size) {
         let results: Vec<_> = batch.into_par_iter().map(|g| {
             let pattern = PreparedPattern::new(&Graph::from_bits(size, g));
@@ -300,23 +299,26 @@ fn miss_counts(gr: &Graph) -> (usize, usize, u128) {
     counts
 }
 
-fn successors(size: usize, pool: impl Iterator<Item=BitNum>, steps: usize, internal_labels: bool) {
+fn successors(size: usize, pool: impl Iterator<Item=BitNum>, steps: usize,
+        internal_labels: bool, method: successors::Method) {
     use rayon::prelude::*;
     use std::io::Write;
     let mut pool = successors::normalize(size, pool);
     eprintln!("Input: {}", pool.len());
     for i in 1..steps {
-        pool = successors::step(size, &pool);
+        if pool.is_empty() { break; }
+        pool = successors::step(size, &pool, method);
         eprintln!("At +{i}: {}", pool.len());
     }
-    let iter = successors::extend(size, pool);
+    let iter = successors::extend(size, &pool, method);
     let mut out = std::io::BufWriter::new(std::io::stdout().lock());
     let mut total = 0;
     for batch in batches::batches(iter, 1024) {
         // Internal keys are deliberately NOT the public decimal convention.
-        let result: Vec<_> = batch.into_par_iter().map(|g|
+        let result: Vec<_> = batch.into_par_iter().map(|key| {
+            let g = key.graph(size);
             if internal_labels { g.bits() } else { enumerate::to_best(&g).bits() }
-        ).collect();
+        }).collect();
         total += result.len();
         for bits in result { writeln!(out, "{}", bits).unwrap(); }
         out.flush().unwrap();
@@ -461,9 +463,12 @@ enum C {
         size: usize,
         /// Graphs file
         path: String,
-        /// Number of successor steps.
-        #[arg(long, default_value_t = 1)]
-        steps: usize,
+        /// Number of successor steps (positive).
+        #[arg(long, default_value = "1")]
+        steps: std::num::NonZeroUsize,
+        /// Owned avoids the global extension set; materialized retains it
+        #[arg(long, value_enum, default_value = "owned")]
+        method: successors::Method,
         /// Keep fast internal canonical labels in output, e.g. for chained successors
         #[arg(short, long)]
         internal_labels: bool,
@@ -702,10 +707,10 @@ pub fn main() {
                 bits, gr, bits.count_ones(), bits.show_bits(), tools::count_symmetries(&gr),
                 tools::build_sorted_row(&gr));
         }
-        C::Successors { size, path, steps, internal_labels } => {
+        C::Successors { size, path, steps, internal_labels, method } => {
             note_threads();
             let pool = tools::read_graphs(size, &path);
-            successors(size, pool, steps, internal_labels);
+            successors(size, pool, steps.get(), internal_labels, method);
         }
         C::IsSubgraph { table, color, graphs } => {
             let (subs, sups) = parse_subgraph_args(graphs).unwrap_or_else(||

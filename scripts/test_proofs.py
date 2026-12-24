@@ -8,9 +8,28 @@ import unittest
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'proofs' / '19.sh'
+COMMON = SCRIPT.with_name('common.sh')
 
 
 class ProofScriptTests(unittest.TestCase):
+    def test_common_creates_output_accepts_padded_counts_and_checks_pipelines(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            # BSD-like padding should not turn a correct count into failure.
+            wc = root / 'wc'
+            wc.write_text("#!/bin/sh\nprintf '       2\\n'\n")
+            wc.chmod(0o755)
+            env = os.environ | {'PATH': f'{root}:{os.environ["PATH"]}'}
+            prefix = '. "$1"\nprintf "one\\ntwo\\n" > "$dir/count.txt"\n'
+            for body, good in [('check_count example count.txt 2', True),
+                               ('check_count example count.txt 3', False),
+                               ('false | cat > "$dir/truncated"\necho UNSAFE', False)]:
+                result = subprocess.run(['bash', '-c', prefix + body, 'test', str(COMMON)],
+                                        cwd=root, env=env, capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode == 0, good, result.stderr)
+                self.assertNotIn('UNSAFE', result.stdout)
+            self.assertTrue((root / 'output').is_dir())
+
     def test_failures_never_publish_a_completed_stage_or_a_bound(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

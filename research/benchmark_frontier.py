@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bounded old/new CLI comparison, including exact output and peak process RSS.
+"""Old/new CLI comparison, including exact output and peak process RSS.
 
 The sampled successor input is only a performance workload, NOT a complete
 frontier or evidence for a bound. Uses GNU /usr/bin/time. Does not alter inputs.
@@ -27,12 +27,15 @@ def main():
     library = parser.add_mutually_exclusive_group()
     library.add_argument('--library-file')
     library.add_argument('--library-proof', help='benchmark with the union of decimal --seeds/-l lists in a proof script')
-    parser.add_argument('--limit', type=int, default=10000)
+    parser.add_argument('--limit', type=int, default=10000, help='input prefix size; 0 uses the WHOLE file')
     parser.add_argument('--threads', type=int, nargs='+', default=[1, 6])
     parser.add_argument('--repeat', type=int, default=1)
     parser.add_argument('--timeout', type=float, default=180)
+    parser.add_argument('--methods', nargs='+', choices=['owned', 'materialized'],
+                        default=['owned', 'materialized'], help='successor methods in the new binary')
+    parser.add_argument('--steps', type=int, default=1, help='successor steps')
     args = parser.parse_args()
-    if min(args.limit, args.repeat, *args.threads) < 1 or not 0 < args.timeout < float('inf'):
+    if args.limit < 0 or min(args.steps, args.repeat, *args.threads) < 1 or not 0 < args.timeout < float('inf'):
         parser.error('limits, threads, repeats and timeout must be positive and finite')
     if args.operation == 'cull' and not (args.library_file or args.library_proof):
         parser.error('cull needs --library-file or --library-proof')
@@ -48,18 +51,25 @@ def main():
             args.library_file = str(library_path)
         input_rows = 0
         with open(args.candidates, 'rb') as source, sample.open('wb') as target:
-            for _ in range(args.limit):
-                line = source.readline()
-                if not line:
+            for line in source:
+                if args.limit and input_rows >= args.limit:
                     break
                 target.write(line)
                 input_rows += 1
         expected = None
-        for index, binary in enumerate((args.baseline, args.binary)):
+        configurations = [(0, args.baseline, None)]
+        configurations += [(1, args.binary, method) for method in
+                           (args.methods if args.operation == 'successors' else [None])]
+        for index, binary, method in configurations:
             for threads in (args.threads[:1] if index == 0 else args.threads):
                 for repeat in range(args.repeat):
                     command = [str(Path(binary).resolve()), args.operation, str(args.order), str(sample)]
                     command += ['--internal-labels'] if args.operation == 'successors' else ['-f', args.library_file]
+                    if args.operation == 'successors':
+                        if args.steps != 1:
+                            command += ['--steps', str(args.steps)]
+                        if method is not None:
+                            command += ['--method', method]
                     with tempfile.TemporaryFile() as output:
                         started = time.monotonic()
                         process = subprocess.Popen(['/usr/bin/time', '-f', 'BENCH_RSS_KIB:%M', *command],
@@ -78,7 +88,18 @@ def main():
                         if process.returncode:
                             raise RuntimeError(error.decode(errors='replace'))
                         output.seek(0)
-                        digest = hashlib.file_digest(output, 'sha256').hexdigest()
+                        # Ownership changes order, not the multiset. Sort on
+                        # disk OUTSIDE the timed/RSS-measured child, retaining
+                        # duplicates so duplicate emission still fails comparison.
+                        if args.operation == 'successors':
+                            with tempfile.TemporaryFile() as ordered:
+                                subprocess.run(['sort', '-S', '64M'], stdin=output, stdout=ordered,
+                                               env=os.environ | {'LC_ALL': 'C'}, check=True,
+                                               timeout=args.timeout)
+                                ordered.seek(0)
+                                digest = hashlib.file_digest(ordered, 'sha256').hexdigest()
+                        else:
+                            digest = hashlib.file_digest(output, 'sha256').hexdigest()
                         output.seek(0)
                         rows = sum(1 for _ in output)
                     if expected is None:
@@ -88,7 +109,9 @@ def main():
                     rss = int(error.decode().rsplit('BENCH_RSS_KIB:', 1)[1].strip())
                     print(json.dumps(dict(operation=args.operation, n=args.order, input=args.candidates,
                                           input_rows=input_rows, binary=binary, threads=threads, repeat=repeat, seconds=seconds,
-                                          rss_kib=rss, output_rows=rows, sha256=digest)), flush=True)
+                                          method=method or 'baseline/default', steps=args.steps,
+                                          rss_kib=rss, output_rows=rows, sha256=digest,
+                                          comparison='sorted-multiset' if args.operation == 'successors' else 'byte-exact')), flush=True)
 
 
 if __name__ == '__main__':
