@@ -6,5 +6,5 @@ $ time geng -q 21 20:20 | ./target/release/graphy-u256 cull --survivors -l 16053
 # Est runtime ~6h.
 # Est candidates 20 million.
 
-# Last few refuters aren't that good; I could keep looking for more.
+# Last few refuters aren't that good; may or may not help to keep looking.
 
